@@ -1,0 +1,14 @@
+{
+  "appName": "Quest Stepper",
+  "description": "Step-by-step quest guide pulled from the RuneScape Wiki",
+  "appUrl": "./index.html",
+  "iconUrl": "./icon.png",
+  "configUrl": "./appconfig.json",
+  "defaultWidth": 320,
+  "defaultHeight": 520,
+  "minWidth": 260,
+  "minHeight": 300,
+  "maxWidth": 900,
+  "maxHeight": 1400,
+  "permissions": ""
+}

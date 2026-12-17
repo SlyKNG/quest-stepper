@@ -1,0 +1,264 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Quest Stepper</title>
+<style>
+  :root { --bg:#14181d; --panel:#1e242b; --line:#2e3740; --text:#e6e1d3; --dim:#9aa3ab; --gold:#d8b45a; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:14px/1.45 system-ui, sans-serif; background:var(--bg); color:var(--text); }
+  header { position:sticky; top:0; z-index:2; padding:8px; background:var(--bg); border-bottom:1px solid var(--line); }
+  input { width:100%; padding:8px 10px; border-radius:6px; border:1px solid var(--line); background:var(--panel); color:var(--text); font:inherit; }
+  #suggest { list-style:none; margin:4px 0 0; padding:0; background:var(--panel); border-radius:6px; }
+  #suggest li { padding:7px 10px; cursor:pointer; border-top:1px solid var(--line); }
+  #suggest li:first-child { border-top:0; }
+  #suggest li:hover { background:#28303a; }
+  main { padding:10px; }
+  h2 { font-size:12px; text-transform:uppercase; letter-spacing:.06em; color:var(--dim); margin:6px 0; }
+  .recent button { display:block; width:100%; text-align:left; margin:4px 0; }
+  button { font:inherit; color:var(--text); background:var(--panel); border:1px solid var(--line); border-radius:6px; padding:8px 10px; cursor:pointer; }
+  button:hover { border-color:var(--gold); }
+  .qtitle { display:flex; justify-content:space-between; align-items:center; gap:8px; }
+  .qtitle b { color:var(--gold); font-size:16px; }
+  #close { padding:2px 9px; }
+  #section { color:var(--dim); font-size:12px; margin-top:8px; min-height:1em; }
+  #progress { height:5px; background:var(--line); border-radius:3px; margin:6px 0 2px; overflow:hidden; }
+  #bar { height:100%; width:0; background:var(--gold); transition:width .2s; }
+  #count { font-size:12px; color:var(--dim); }
+  #step { white-space:pre-line; background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:12px; margin:8px 0; min-height:90px; font-size:15px; }
+  .nav { display:grid; grid-template-columns:1fr 2fr; gap:8px; }
+  #next { background:#3a3220; border-color:var(--gold); font-weight:600; }
+  details { margin-top:10px; background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:6px 10px; }
+  summary { cursor:pointer; color:var(--dim); }
+  .prep-item { white-space:pre-line; margin:8px 0; }
+  .prep-item b { color:var(--gold); display:block; font-size:12px; }
+  #list { padding-left:22px; margin:8px 0; }
+  #list li { white-space:pre-line; margin:6px 0; cursor:pointer; color:var(--dim); }
+  #list li.done { text-decoration:line-through; opacity:.55; }
+  #list li.cur { color:var(--text); font-weight:600; }
+  a { color:var(--gold); }
+  #status { padding:0 10px; color:var(--dim); font-size:12px; }
+  .foot { display:flex; justify-content:space-between; margin-top:10px; font-size:12px; }
+</style>
+</head>
+<body>
+<header>
+  <input id="search" placeholder="Search a quest…" autocomplete="off" spellcheck="false">
+  <ul id="suggest"></ul>
+</header>
+
+<main id="home">
+  <h2>Recent quests</h2>
+  <div class="recent" id="recent"><span style="color:var(--dim)">Search for a quest to start.</span></div>
+</main>
+
+<main id="quest" hidden>
+  <div class="qtitle"><b id="qname"></b><button id="close" title="Close quest">×</button></div>
+  <details id="prep"><summary>Requirements &amp; items</summary><div id="prepBody"></div></details>
+  <div id="section"></div>
+  <div id="progress"><div id="bar"></div></div>
+  <div id="count"></div>
+  <div id="step"></div>
+  <div class="nav"><button id="prev">◀ Back</button><button id="next">Next step ▶</button></div>
+  <details id="all"><summary>All steps (tap to jump)</summary><ol id="list"></ol></details>
+  <div class="foot"><a id="wiki" target="_blank" rel="noopener">Open on wiki</a><a href="#" id="reset">Restart quest</a></div>
+</main>
+<p id="status"></p>
+
+<script>
+"use strict";
+const API = "https://runescape.wiki/api.php";
+const $ = id => document.getElementById(id);
+const store = {
+  get(k, d) { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch { return d; } },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} }
+};
+let Q = null; // { title, steps:[{section,text}], prep:[{label,text}], i }
+
+// ---------- Wiki API ----------
+async function api(params) {
+  const u = new URL(API);
+  for (const [k, v] of Object.entries({ ...params, format: "json", formatversion: "2", origin: "*" })) u.searchParams.set(k, v);
+  const r = await fetch(u);
+  if (!r.ok) throw new Error("Wiki returned HTTP " + r.status);
+  return r.json();
+}
+async function parsePage(page) {
+  const res = await api({ action: "parse", page, prop: "text", redirects: "1", disableeditsection: "1", disabletoc: "1" });
+  if (res.error) return null;
+  return { title: res.parse.title, html: res.parse.text };
+}
+
+// ---------- Turn wiki HTML into steps ----------
+const JUNK = "sup.reference, .reference, style, script, img, .mw-editsection, figure, .thumb, .navbox, .noprint, .mw-empty-elt";
+function toText(node, depth = 0) {
+  let out = "";
+  for (const c of node.childNodes) {
+    if (c.nodeType === 3) { out += c.nodeValue; continue; }
+    if (c.nodeType !== 1 || c.matches(JUNK)) continue;
+    const t = c.tagName;
+    if (t === "BR") out += "\n";
+    else if (t === "UL" || t === "OL") {
+      for (const li of c.children) if (li.tagName === "LI")
+        out += "\n" + (depth ? "◦ " : "• ") + toText(li, depth + 1).trim();
+    }
+    else if (/^(P|DIV|TR|DD|DT|DL)$/.test(t)) out += "\n" + toText(c, depth) + "\n";
+    else if (t === "TD" || t === "TH") out += toText(c, depth) + " ";
+    else out += toText(c, depth);
+  }
+  return out;
+}
+const tidy = s => s.split("\n").map(l => l.replace(/[\s\u00a0]+/g, " ").trim()).filter(Boolean).join("\n");
+
+const SKIP = /reward|required for|trivia|reference|music|transcript|gallery|update history|achievement|navigation|see also|changes|credits|official|dialogue|sources/i;
+const PREP = /requirement|items?\b|recommended|details|getting started|preparation|before you/i;
+
+function extract(html) {
+  const doc = new DOMParser().parseFromString(html, "text/html");
+  const root = doc.querySelector(".mw-parser-output") || doc.body;
+  const prep = [], steps = [], paras = [];
+
+  // Quest details box (start point, requirements, items...)
+  const qd = root.querySelector("table.questdetails");
+  if (qd) for (const tr of qd.querySelectorAll("tr")) {
+    const th = tr.querySelector("th"), td = tr.querySelector("td");
+    if (th && td) { const text = tidy(toText(td)); if (text) prep.push({ label: tidy(th.textContent), text }); }
+  }
+
+  let heading = "";
+  for (const el of root.children) {
+    const h = el.matches("h2,h3,h4") ? el : el.matches(".mw-heading") ? el.querySelector("h2,h3,h4") : null;
+    if (h) { heading = tidy((h.querySelector(".mw-headline") || h).textContent); continue; }
+    if (SKIP.test(heading) || el.matches("table, " + JUNK)) continue;
+
+    const lists = el.matches("ul,ol") ? [el] : el.matches("div") ? [...el.querySelectorAll(":scope > ul, :scope > ol")] : [];
+    for (const list of lists) for (const li of list.children) {
+      if (li.tagName !== "LI") continue;
+      const text = tidy(toText(li));
+      if (!text) continue;
+      if (PREP.test(heading) && !steps.length) prep.push({ label: heading, text });
+      else steps.push({ section: heading, text });
+    }
+    if (el.matches("p") && heading && !PREP.test(heading)) {
+      const text = tidy(toText(el));
+      if (text.length > 25) paras.push({ section: heading, text });
+    }
+  }
+  return { prep, steps: steps.length >= 3 ? steps : paras };
+}
+
+// ---------- Loading a quest ----------
+async function loadQuest(title) {
+  status("Loading " + title + "…");
+  try {
+    let page = await parsePage(title + "/Quick guide");
+    let data = page && extract(page.html);
+    if (!data || data.steps.length < 3) {
+      page = await parsePage(title);
+      if (!page) return status("Couldn't find that page on the wiki.");
+      data = extract(page.html);
+    }
+    if (!data.steps.length) return status("No steps found on that page. Try opening it on the wiki.");
+    const base = page.title.replace(/\/Quick guide$/, "");
+    Q = { title: base, wikiPage: page.title, ...data, i: Math.min(store.get("qs:" + base, 0), data.steps.length - 1) };
+    store.set("recent", [base, ...store.get("recent", []).filter(t => t !== base)].slice(0, 8));
+    renderQuest(); status("");
+  } catch (e) {
+    status("Couldn't reach the wiki: " + e.message);
+  }
+}
+
+// ---------- Rendering ----------
+function status(s) { $("status").textContent = s; }
+function show(which) { $("home").hidden = which !== "home"; $("quest").hidden = which !== "quest"; }
+
+function renderHome() {
+  const r = store.get("recent", []);
+  const box = $("recent");
+  if (!r.length) return;
+  box.replaceChildren(...r.map(t => {
+    const b = document.createElement("button");
+    const n = store.get("qs:" + t, 0);
+    b.textContent = t + (n ? `  ·  step ${n + 1}` : "");
+    b.onclick = () => loadQuest(t);
+    return b;
+  }));
+}
+
+function renderQuest() {
+  show("quest");
+  $("qname").textContent = Q.title;
+  $("wiki").href = "https://runescape.wiki/w/" + encodeURIComponent(Q.wikiPage.replace(/ /g, "_"));
+  $("prep").hidden = !Q.prep.length;
+  $("prepBody").replaceChildren(...Q.prep.map(p => {
+    const d = document.createElement("div"); d.className = "prep-item";
+    const b = document.createElement("b"); b.textContent = p.label;
+    d.append(b, document.createTextNode(p.text)); return d;
+  }));
+  $("list").replaceChildren(...Q.steps.map((s, i) => {
+    const li = document.createElement("li"); li.textContent = s.text;
+    li.onclick = () => go(i); return li;
+  }));
+  go(Q.i);
+}
+
+function go(i) {
+  if (!Q) return;
+  Q.i = Math.max(0, Math.min(i, Q.steps.length - 1));
+  store.set("qs:" + Q.title, Q.i);
+  const s = Q.steps[Q.i], n = Q.steps.length;
+  $("section").textContent = s.section || "";
+  $("step").textContent = s.text;
+  $("count").textContent = `Step ${Q.i + 1} of ${n}`;
+  $("bar").style.width = ((Q.i + 1) / n * 100) + "%";
+  $("prev").disabled = Q.i === 0;
+  $("next").textContent = Q.i === n - 1 ? "Quest complete ✓" : "Next step ▶";
+  [...$("list").children].forEach((li, k) => { li.className = k < Q.i ? "done" : k === Q.i ? "cur" : ""; });
+}
+
+// ---------- Search ----------
+let timer, seq = 0;
+$("search").addEventListener("input", e => {
+  clearTimeout(timer);
+  const q = e.target.value.trim();
+  if (q.length < 2) return $("suggest").replaceChildren();
+  timer = setTimeout(async () => {
+    const my = ++seq;
+    try {
+      const [, titles] = await api({ action: "opensearch", search: q, namespace: "0", limit: "10" });
+      if (my !== seq) return;
+      $("suggest").replaceChildren(...titles.filter(t => !t.includes("/")).slice(0, 8).map(t => {
+        const li = document.createElement("li"); li.textContent = t;
+        li.onclick = () => { $("suggest").replaceChildren(); $("search").value = ""; loadQuest(t); };
+        return li;
+      }));
+    } catch (err) { status("Search failed: " + err.message); }
+  }, 250);
+});
+$("search").addEventListener("keydown", e => {
+  if (e.key === "Enter") { const first = $("suggest").firstChild; if (first) first.click(); }
+});
+
+// ---------- Controls ----------
+$("next").onclick = () => go(Q.i + 1);
+$("prev").onclick = () => go(Q.i - 1);
+$("close").onclick = () => { Q = null; show("home"); renderHome(); };
+$("reset").onclick = e => { e.preventDefault(); go(0); };
+document.addEventListener("keydown", e => {
+  if (!Q || e.target.tagName === "INPUT") return;
+  if (e.key === "ArrowRight" || e.key === " ") { e.preventDefault(); go(Q.i + 1); }
+  if (e.key === "ArrowLeft") go(Q.i - 1);
+});
+
+// ---------- Alt1 integration ----------
+if (window.alt1) {
+  try { alt1.identifyAppUrl("./appconfig.json"); } catch {}
+} else if (!/alt1/i.test(navigator.userAgent)) {
+  // Plain browser: still fully usable (second monitor, phone, etc.)
+}
+
+renderHome();
+</script>
+</body>
+</html>
