@@ -315,7 +315,7 @@ async function showLocation(step) {
 // =====================================================================
 const SR = { globals: [], on: false, reader: null, capture: null, timer: null, lastTitle: "", prevKey: "", candKey: "", candCount: 0, seqPtr: 0, stepInit: false, showing: false };
 
-const VERSION = "v2.3";
+const VERSION = "v2.4";
 function setSR(on, text) {
   SR.on = on;
   text = VERSION + " · " + text;
@@ -329,6 +329,7 @@ function loadScript(src) {
     const onErr = e => { scriptErr = e.error || new Error(e.message); };
     window.addEventListener("error", onErr);
     const s = document.createElement("script");
+    s.crossOrigin = "anonymous";
     s.src = src;
     s.onload = () => { window.removeEventListener("error", onErr); scriptErr ? rej(scriptErr) : res(); };
     s.onerror = () => { window.removeEventListener("error", onErr); rej(new Error("couldn't download " + src)); };
@@ -337,7 +338,7 @@ function loadScript(src) {
 }
 async function loadGlobal(pkg) {
   let lastErr;
-  for (const u of [`https://cdn.jsdelivr.net/npm/${pkg}/dist/index.js`, `https://unpkg.com/${pkg}/dist/index.js`]) {
+  for (const u of [`https://cdn.jsdelivr.net/npm/${pkg}@0.0.17/dist/index.bundle.js`, `https://unpkg.com/${pkg}@0.0.17/dist/index.bundle.js`]) {
     const before = new Set(Object.keys(window));
     try {
       await loadScript(u);
@@ -369,7 +370,7 @@ async function initScreenReading() {
     const base = await loadGlobal("@alt1/base");
     const A1 = findIn(base, c => typeof c.captureHoldFullRs === "function");
     if (!A1) throw new Error("base library loaded but capture function not found");
-    try { await loadGlobal("@alt1/ocr"); } catch {}   // dependency of the dialog reader; may already be bundled
+    await loadGlobal("@alt1/ocr");   // the dialog reader needs this first
     const dlg = await loadGlobal("@alt1/dialog");
     const Reader = findIn(dlg, c => typeof c === "function" && c.prototype && typeof c.prototype.read === "function");
     if (!Reader) throw new Error("dialog library loaded but reader not found");
@@ -475,10 +476,11 @@ function renderDialog(title, lines, opts, sug) {
 function outline(o) {
   try {
     if (!alt1.permissionOverlay) return;
-    const w = o.width ?? o.w, h = o.height ?? o.h;
-    if (![o.x, o.y, w, h].every(Number.isFinite)) return;
+    const w = o.width ?? o.w, h = o.height ?? o.h ?? 20;
+    const x = Number.isFinite(o.buttonx) ? o.buttonx : o.x, y = o.y - 5;
+    if (![x, y, w, h].every(Number.isFinite)) return;
     const gold = (255 << 24) + (216 << 16) + (180 << 8) + 90;
-    alt1.overLayRect(gold, o.x, o.y, w, h, 700, 2);
+    alt1.overLayRect(gold, x, y, w + (o.x - x), h, 700, 2);
   } catch {}
 }
 
