@@ -315,8 +315,10 @@ async function showLocation(step) {
 // =====================================================================
 const SR = { on: false, reader: null, capture: null, timer: null, lastTitle: "", prevKey: "", candKey: "", candCount: 0, seqPtr: 0, stepInit: false, showing: false };
 
+const VERSION = "v2.2";
 function setSR(on, text) {
   SR.on = on;
+  text = VERSION + " · " + text;
   $("sr").className = on ? "on" : "";
   $("srText").textContent = text;
 }
@@ -335,7 +337,7 @@ async function initScreenReading() {
     const inAlt1 = /alt1/i.test(navigator.userAgent);
     return setSR(false, inAlt1
       ? "Screen reading: off (Alt1 detected but its tools aren't available here. Open Quest Stepper from Alt1's app list, not its Browser.)"
-      : "Screen reading: off (only works inside Alt1)");
+      : "Screen reading: off (Alt1 not detected)");
   }
   try { alt1.identifyAppUrl("./appconfig.json"); } catch {}
   if (!alt1.permissionPixel) return setSR(false, "Screen reading: off (Alt1 hasn't given this app the 'view screen' permission. Remove and re-add the app.)");
@@ -497,6 +499,13 @@ $("optHi").checked = settings.highlight;
 $("optAuto").onchange = e => { settings.auto = e.target.checked; store.set("settings", settings); };
 $("optHi").onchange = e => { settings.highlight = e.target.checked; store.set("settings", settings); };
 
+$("sr").title = "Tap for details";
+$("sr").onclick = () => {
+  const a = typeof alt1 !== "undefined" && alt1 !== null;
+  let extra = "";
+  try { if (a) extra = ` · rsLinked=${alt1.rsLinked} · pixel=${alt1.permissionPixel} · overlay=${alt1.permissionOverlay} · version=${alt1.version}`; } catch {}
+  status(`alt1 object: ${a ? "found" : "missing"} · window.alt1: ${"alt1" in window}${extra} · ${navigator.userAgent}`);
+};
 renderHome();
 initScreenReading();
 </script>
