@@ -313,21 +313,45 @@ async function showLocation(step) {
 // =====================================================================
 // Screen reading (Alt1 only): reads the NPC dialogue box
 // =====================================================================
-const SR = { on: false, reader: null, capture: null, timer: null, lastTitle: "", prevKey: "", candKey: "", candCount: 0, seqPtr: 0, stepInit: false, showing: false };
+const SR = { globals: [], on: false, reader: null, capture: null, timer: null, lastTitle: "", prevKey: "", candKey: "", candCount: 0, seqPtr: 0, stepInit: false, showing: false };
 
-const VERSION = "v2.2";
+const VERSION = "v2.3";
 function setSR(on, text) {
   SR.on = on;
   text = VERSION + " · " + text;
   $("sr").className = on ? "on" : "";
   $("srText").textContent = text;
 }
-async function importFirst(urls) {
-  let err;
-  for (const u of urls) { try { return await import(u); } catch (e) { err = e; } }
-  throw err;
+// Load Alt1's published library bundles as plain scripts and pick up the globals they add.
+function loadScript(src) {
+  return new Promise((res, rej) => {
+    let scriptErr = null;
+    const onErr = e => { scriptErr = e.error || new Error(e.message); };
+    window.addEventListener("error", onErr);
+    const s = document.createElement("script");
+    s.src = src;
+    s.onload = () => { window.removeEventListener("error", onErr); scriptErr ? rej(scriptErr) : res(); };
+    s.onerror = () => { window.removeEventListener("error", onErr); rej(new Error("couldn't download " + src)); };
+    document.head.append(s);
+  });
 }
-const pick = (m, name) => (m && m[name]) || (m && m.default && m.default[name]);
+async function loadGlobal(pkg) {
+  let lastErr;
+  for (const u of [`https://cdn.jsdelivr.net/npm/${pkg}/dist/index.js`, `https://unpkg.com/${pkg}/dist/index.js`]) {
+    const before = new Set(Object.keys(window));
+    try {
+      await loadScript(u);
+      const added = Object.keys(window).filter(k => !before.has(k));
+      SR.globals.push(pkg + "→" + (added.join(",") || "nothing"));
+      return added.map(k => window[k]);
+    } catch (e) { lastErr = e; }
+  }
+  throw new Error(pkg + ": " + (lastErr && lastErr.message));
+}
+const findIn = (list, test) => {
+  for (const g of list) for (const c of [g, g && g.default, g && g.DialogReader]) if (c && test(c)) return c;
+  return null;
+};
 
 async function initScreenReading() {
   // Alt1 exposes a global "alt1" object; it isn't always on window, and can appear a moment after load.
@@ -342,14 +366,15 @@ async function initScreenReading() {
   try { alt1.identifyAppUrl("./appconfig.json"); } catch {}
   if (!alt1.permissionPixel) return setSR(false, "Screen reading: off (Alt1 hasn't given this app the 'view screen' permission. Remove and re-add the app.)");
   try {
-    const base = await importFirst(["https://esm.sh/@alt1/base", "https://cdn.jsdelivr.net/npm/@alt1/base/+esm"]);
-    const dlg = await importFirst(["https://esm.sh/@alt1/dialog", "https://cdn.jsdelivr.net/npm/@alt1/dialog/+esm"]);
-    let Reader = dlg.default;
-    if (typeof Reader !== "function") Reader = (Reader && (Reader.default || Reader.DialogReader)) || dlg.DialogReader;
-    const capture = pick(base, "captureHoldFullRs");
-    if (typeof Reader !== "function" || typeof capture !== "function") throw new Error("library not recognised");
+    const base = await loadGlobal("@alt1/base");
+    const A1 = findIn(base, c => typeof c.captureHoldFullRs === "function");
+    if (!A1) throw new Error("base library loaded but capture function not found");
+    try { await loadGlobal("@alt1/ocr"); } catch {}   // dependency of the dialog reader; may already be bundled
+    const dlg = await loadGlobal("@alt1/dialog");
+    const Reader = findIn(dlg, c => typeof c === "function" && c.prototype && typeof c.prototype.read === "function");
+    if (!Reader) throw new Error("dialog library loaded but reader not found");
     SR.reader = new Reader();
-    SR.capture = capture;
+    SR.capture = () => A1.captureHoldFullRs();
     setSR(true, "Screen reading: on");
     SR.timer = setInterval(tick, 600);
   } catch (e) {
@@ -504,7 +529,7 @@ $("sr").onclick = () => {
   const a = typeof alt1 !== "undefined" && alt1 !== null;
   let extra = "";
   try { if (a) extra = ` · rsLinked=${alt1.rsLinked} · pixel=${alt1.permissionPixel} · overlay=${alt1.permissionOverlay} · version=${alt1.version}`; } catch {}
-  status(`alt1 object: ${a ? "found" : "missing"} · window.alt1: ${"alt1" in window}${extra} · ${navigator.userAgent}`);
+  status(`libs: ${SR.globals.join(" | ") || "none"} · alt1 object: ${a ? "found" : "missing"} · window.alt1: ${"alt1" in window}${extra} · ${navigator.userAgent}`);
 };
 renderHome();
 initScreenReading();

@@ -46,7 +46,7 @@ If `appconfig.json` changes (for example, new permissions), remove the app from 
 
 ## Troubleshooting
 
-- **"couldn't load Alt1's reader"**: the dialogue-reading code is loaded from a public package CDN (esm.sh, with jsDelivr as a backup). If both are blocked or down, the app still works without screen reading.
+- **"couldn't load Alt1's reader"**: the dialogue-reading code is loaded from a public package CDN (jsDelivr, with unpkg as a backup). Tap the status line to see which libraries loaded. If both are blocked or down, the app still works without screen reading.
 - **The dialogue isn't detected**: try the default interface layout and a UI scale of 100%, and make sure the dialogue box is fully visible.
 - **It jumps to the wrong step**: turn off auto-advance in Settings, on the home screen.
 - **The gold outline is in the wrong place**: turn off the in-game outline in Settings. The hint still shows in the app.
