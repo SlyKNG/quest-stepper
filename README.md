@@ -19,7 +19,7 @@ The page has to be on a web address for Alt1 to load it. GitHub Pages is the eas
 Open this link in a browser while Alt1 is running (swap in your username):
 
 ```
-alt1://addapp/https://YOURNAME.github.io/quest-stepper/appconfig.json
+alt1://addapp/https://SlyKNG.github.io/quest-stepper/appconfig.json
 ```
 
 You can also open the page in Alt1's built-in browser; it will offer to add itself.
