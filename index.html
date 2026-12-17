@@ -328,7 +328,15 @@ async function importFirst(urls) {
 const pick = (m, name) => (m && m[name]) || (m && m.default && m.default[name]);
 
 async function initScreenReading() {
-  if (!window.alt1) return setSR(false, "Screen reading: off (only works inside Alt1)");
+  // Alt1 exposes a global "alt1" object; it isn't always on window, and can appear a moment after load.
+  const hasAlt1 = () => typeof alt1 !== "undefined" && alt1 !== null;
+  for (let t = 0; t < 15 && !hasAlt1(); t++) await new Promise(r => setTimeout(r, 200));
+  if (!hasAlt1()) {
+    const inAlt1 = /alt1/i.test(navigator.userAgent);
+    return setSR(false, inAlt1
+      ? "Screen reading: off (Alt1 detected but its tools aren't available here. Open Quest Stepper from Alt1's app list, not its Browser.)"
+      : "Screen reading: off (only works inside Alt1)");
+  }
   try { alt1.identifyAppUrl("./appconfig.json"); } catch {}
   if (!alt1.permissionPixel) return setSR(false, "Screen reading: off (Alt1 hasn't given this app the 'view screen' permission. Remove and re-add the app.)");
   try {
