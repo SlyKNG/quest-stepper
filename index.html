@@ -108,6 +108,7 @@
     <div class="row filters">
       <select id="fView"><option value="next">Next in optimal order</option><option value="all">All quests A–Z</option></select>
       <select id="fMem"><option value="">F2P + members</option><option value="f2p">Free-to-play</option><option value="mem">Members</option></select>
+      <select id="fType"><option value="">Quests + miniquests</option><option value="q">Quests only</option><option value="m">Miniquests only</option></select>
       <select id="fDiff"><option value="">Any difficulty</option><option>Novice</option><option>Intermediate</option><option>Experienced</option><option>Master</option><option>Grandmaster</option><option>Special</option></select>
     </div>
     <div class="row"><input type="text" id="fText" placeholder="Filter by name…" autocomplete="off" spellcheck="false"></div>
@@ -486,7 +487,7 @@ async function showLocation(step) {
 // =====================================================================
 const SR = { menus: 0, lastKind: "", gone: 0, talked: false, talkedName: "", globals: [], on: false, reader: null, capture: null, timer: null, lastTitle: "", prevKey: "", candKey: "", candCount: 0, seqPtr: 0, stepInit: false, showing: false };
 
-const VERSION = "v5.0";
+const VERSION = "v5.2";
 function setSR(on, text) {
   SR.on = on;
   text = VERSION + " · " + text;
@@ -1039,13 +1040,9 @@ const QL = { quests: null, order: null, synced: store.get("synced", {}), manual:
 const DAY = 24 * 3600 * 1000;
 
 function cellText(td) { return td ? tidy(toText(td)) : ""; }
-async function loadQuestTable() {
-  const c = store.get("questTable", null);
-  if (c && Date.now() - c.t < DAY && c.v === 1) return c.list;
-  const page = await parsePage("List of quests/Full");
-  if (!page) throw new Error("couldn't load the wiki's quest list");
-  const doc = new DOMParser().parseFromString(page.html, "text/html");
-  const list = [];
+function parseQuestTables(html, mini) {
+  const doc = new DOMParser().parseFromString(html, "text/html");
+  const list = [], seen = new Set();
   for (const table of doc.querySelectorAll("table")) {
     const head = [...(table.querySelector("tr")?.children || [])].map(th => tidy(th.textContent).toLowerCase());
     const ix = name => head.findIndex(h => h.startsWith(name));
@@ -1055,11 +1052,12 @@ async function loadQuestTable() {
       if (td.length < head.length - 1) continue;
       const a = td[ix("name")]?.querySelector("a[title]");
       const title = a ? a.getAttribute("title") : cellText(td[ix("name")]);
-      if (!title) continue;
+      if (!title || seen.has(title)) continue;       // the page repeats some rows in extra tables
+      seen.add(title);
       const memImg = td[1]?.querySelector("img");
       const memText = (memImg?.getAttribute("alt") || "") + " " + (memImg?.getAttribute("title") || "") + " " + cellText(td[1]);
       list.push({
-        title,
+        title, mini,
         members: /member|p2p/i.test(memText),
         length: cellText(td[ix("length")]),
         difficulty: cellText(td[ix("difficulty")]),
@@ -1067,8 +1065,20 @@ async function loadQuestTable() {
       });
     }
   }
+  return list;
+}
+async function loadQuestTable() {
+  const c = store.get("questTable", null);
+  if (c && Date.now() - c.t < DAY && c.v === 2) return c.list;
+  const page = await parsePage("List of quests/Full");
+  if (!page) throw new Error("couldn't load the wiki's quest list");
+  const list = parseQuestTables(page.html, false);
   if (!list.length) throw new Error("the wiki's quest table changed shape");
-  store.set("questTable", { t: Date.now(), v: 1, list });
+  try {
+    const mp = await parsePage("Miniquests");
+    if (mp) for (const m of parseQuestTables(mp.html, true)) if (!list.some(q => q.title === m.title)) list.push(m);
+  } catch {}
+  store.set("questTable", { t: Date.now(), v: 2, list });
   return list;
 }
 async function loadOptimalOrder() {
@@ -1097,10 +1107,13 @@ const qkey = t => norm(t).replace(/^the /, "").replace(/ /g, "");
 let syncedByKey = null, syncedSrc = null, subUsed = new Set();
 // Subquests whose names don't start with their parent quest's name
 const SUBQUESTS = { "Once Upon a Time in Gielinor": ["Flashback", "Foreshadowing", "Fortunes", "Finale"] };
+// Quests whose subquests each award points as you go (the others only award them at the end)
+const QP_PER_SUBQUEST = { "Dimension of Disaster": 2, "Recipe for Disaster": 1 };
+let partialQP = {};
 function syncedLookup() {
   if (syncedSrc !== QL.synced || !QL.quests) {
     syncedSrc = QL.quests ? QL.synced : null;
-    syncedByKey = new Map(); subUsed = new Set();
+    syncedByKey = new Map(); subUsed = new Set(); partialQP = {};
     for (const [k, v] of Object.entries(QL.synced)) syncedByKey.set(qkey(k), Math.max(v, syncedByKey.get(qkey(k)) || 0));
     // A parent quest (e.g. Dimension of Disaster) counts as complete when all its subquests are
     for (const q of QL.quests || []) {
@@ -1111,6 +1124,7 @@ function syncedLookup() {
       group.forEach(k => subUsed.add(k));
       const vals = group.map(k => syncedByKey.get(k));
       const fromParts = vals.every(v => v === 2) ? 2 : vals.some(v => v > 0) ? 1 : 0;
+      if (fromParts !== 2 && QP_PER_SUBQUEST[q.title]) partialQP[q.title] = vals.filter(v => v === 2).length * QP_PER_SUBQUEST[q.title];
       syncedByKey.set(pk, Math.max(fromParts, syncedByKey.get(pk) || 0));
     }
   }
@@ -1223,7 +1237,8 @@ async function renderQuestList() {
 
   const byTitle = new Map(QL.quests.map(q => [q.title, q]));
   const fMem = $("fMem").value, fDiff = $("fDiff").value, fText = norm($("fText").value), hide = $("fHide").checked;
-  const keep = q => (!fMem || (fMem === "mem") === q.members) && (!fDiff || q.difficulty === fDiff) && (!fText || norm(q.title).includes(fText));
+  const fType = $("fType").value;
+  const keep = q => (!fType || (fType === "m") === !!q.mini) && (!fMem || (fMem === "mem") === q.members) && (!fDiff || q.difficulty === fDiff) && (!fText || norm(q.title).includes(fText));
 
   let rows;
   if ($("fView").value === "next") {
@@ -1236,7 +1251,11 @@ async function renderQuestList() {
 
   // Totals
   const doneQ = QL.quests.filter(q => statusOf(q.title) === 2);
-  $("qpLine").textContent = `${VERSION} · Completed ${doneQ.length} of ${QL.quests.length} quests · ${doneQ.reduce((n, q) => n + q.qp, 0)} quest points`;
+  const nQ = QL.quests.filter(q => !q.mini).length, nM = QL.quests.length - nQ;
+  const dQ = doneQ.filter(q => !q.mini).length, dM = doneQ.length - dQ;
+  syncedLookup();
+  const partial = Object.entries(partialQP).filter(([t]) => statusOf(t) !== 2).reduce((n, [, v]) => n + v, 0);
+  $("qpLine").textContent = `${VERSION} · Quests ${dQ}/${nQ} · Miniquests ${dM}/${nM} · Total ${doneQ.length}/${QL.quests.length} · ${doneQ.reduce((n, q) => n + q.qp, 0) + partial} quest points`;
   const um = unmatchedCompleted();
   if (um.length) $("qpLine").title = "Completed but not in the wiki's quest list (usually miniquests): " + um.join(", ");
 
@@ -1252,7 +1271,7 @@ async function renderQuestList() {
     if (st === 1) nm.append(el("span", "tag", "started"));
     nm.onclick = () => loadQuest(q.title);
     info.append(nm);
-    const meta = [q.members ? "Members" : (q.extra ? "" : "F2P"), q.length, q.difficulty, q.qp ? q.qp + " QP" : ""].filter(Boolean).join(" · ");
+    const meta = [q.mini ? "Miniquest" : "", q.members ? "Members" : (q.extra ? "" : "F2P"), q.length, q.difficulty, q.qp ? q.qp + " QP" : ""].filter(Boolean).join(" · ");
     if (meta) info.append(el("div", "meta", meta));
     row.append(cb, info);
     return row;
@@ -1273,7 +1292,7 @@ $("tabList").onclick = () => showTab("list");
 $("syncBtn").onclick = syncPlayer;
 $("rsn").value = settings.rsn || "";
 $("rsn").addEventListener("keydown", e => { if (e.key === "Enter") syncPlayer(); });
-for (const id of ["fView", "fMem", "fDiff", "fHide"]) $(id).onchange = renderQuestList;
+for (const id of ["fView", "fType", "fMem", "fDiff", "fHide"]) $(id).onchange = renderQuestList;
 let fTimer; $("fText").oninput = () => { clearTimeout(fTimer); fTimer = setTimeout(renderQuestList, 200); };
 
 // =====================================================================
