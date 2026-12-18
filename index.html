@@ -420,7 +420,7 @@ async function showLocation(step) {
 // =====================================================================
 const SR = { menus: 0, lastKind: "", gone: 0, talked: false, talkedName: "", globals: [], on: false, reader: null, capture: null, timer: null, lastTitle: "", prevKey: "", candKey: "", candCount: 0, seqPtr: 0, stepInit: false, showing: false };
 
-const VERSION = "v4.5";
+const VERSION = "v4.6";
 function setSR(on, text) {
   SR.on = on;
   text = VERSION + " · " + text;
@@ -962,11 +962,25 @@ async function loadOptimalOrder() {
 
 // Quest names differ slightly between sources ("The", punctuation, subtitles), so match on a loose key
 const qkey = t => norm(t).replace(/^the /, "").replace(/ /g, "");
-let syncedByKey = null, syncedSrc = null;
+let syncedByKey = null, syncedSrc = null, subUsed = new Set();
+// Subquests whose names don't start with their parent quest's name
+const SUBQUESTS = { "Once Upon a Time in Gielinor": ["Flashback", "Foreshadowing", "Fortunes", "Finale"] };
 function syncedLookup() {
-  if (syncedSrc !== QL.synced) {
-    syncedSrc = QL.synced; syncedByKey = new Map();
+  if (syncedSrc !== QL.synced || !QL.quests) {
+    syncedSrc = QL.quests ? QL.synced : null;
+    syncedByKey = new Map(); subUsed = new Set();
     for (const [k, v] of Object.entries(QL.synced)) syncedByKey.set(qkey(k), Math.max(v, syncedByKey.get(qkey(k)) || 0));
+    // A parent quest (e.g. Dimension of Disaster) counts as complete when all its subquests are
+    for (const q of QL.quests || []) {
+      const pk = qkey(q.title);
+      if (syncedByKey.has(pk)) continue;
+      const named = (SUBQUESTS[q.title] || []).map(qkey);
+      const group = [...syncedByKey.keys()].filter(k => (k !== pk && k.startsWith(pk)) || named.includes(k));
+      if (!group.length) continue;
+      group.forEach(k => subUsed.add(k));
+      const vals = group.map(k => syncedByKey.get(k));
+      syncedByKey.set(pk, vals.every(v => v === 2) ? 2 : vals.some(v => v > 0) ? 1 : 0);
+    }
   }
   return syncedByKey;
 }
@@ -983,7 +997,8 @@ function statusOf(title) {
 function unmatchedCompleted() {
   const keys = new Set();
   for (const q of QL.quests) { keys.add(qkey(q.title)); if (q.title.includes(":")) keys.add(qkey(q.title.split(":").pop())); }
-  return Object.entries(QL.synced).filter(([k, v]) => v === 2 && !keys.has(qkey(k))).map(([k]) => k);
+  syncedLookup();
+  return Object.entries(QL.synced).filter(([k, v]) => v === 2 && !keys.has(qkey(k)) && !subUsed.has(qkey(k))).map(([k]) => k);
 }
 function setManual(title, done) {
   if (done) QL.manual[title] = 1; else delete QL.manual[title];
@@ -1084,7 +1099,7 @@ async function renderQuestList() {
   const doneQ = QL.quests.filter(q => statusOf(q.title) === 2);
   $("qpLine").textContent = `Completed ${doneQ.length} of ${QL.quests.length} quests · ${doneQ.reduce((n, q) => n + q.qp, 0)} quest points`;
   const um = unmatchedCompleted();
-  if (um.length) $("qpLine").textContent += ` · ${um.length} completed in your synced data but not matched to the wiki list: ${um.join(", ")}`;
+  if (um.length) $("qpLine").title = "Completed but not in the wiki's quest list (usually miniquests): " + um.join(", ");
 
   const shown = rows;
   box.replaceChildren(...shown.map(({ q, ord }) => {
