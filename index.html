@@ -420,7 +420,7 @@ async function showLocation(step) {
 // =====================================================================
 const SR = { menus: 0, lastKind: "", gone: 0, talked: false, talkedName: "", globals: [], on: false, reader: null, capture: null, timer: null, lastTitle: "", prevKey: "", candKey: "", candCount: 0, seqPtr: 0, stepInit: false, showing: false };
 
-const VERSION = "v4.6";
+const VERSION = "v4.7";
 function setSR(on, text) {
   SR.on = on;
   text = VERSION + " · " + text;
@@ -973,13 +973,13 @@ function syncedLookup() {
     // A parent quest (e.g. Dimension of Disaster) counts as complete when all its subquests are
     for (const q of QL.quests || []) {
       const pk = qkey(q.title);
-      if (syncedByKey.has(pk)) continue;
       const named = (SUBQUESTS[q.title] || []).map(qkey);
       const group = [...syncedByKey.keys()].filter(k => (k !== pk && k.startsWith(pk)) || named.includes(k));
       if (!group.length) continue;
       group.forEach(k => subUsed.add(k));
       const vals = group.map(k => syncedByKey.get(k));
-      syncedByKey.set(pk, vals.every(v => v === 2) ? 2 : vals.some(v => v > 0) ? 1 : 0);
+      const fromParts = vals.every(v => v === 2) ? 2 : vals.some(v => v > 0) ? 1 : 0;
+      syncedByKey.set(pk, Math.max(fromParts, syncedByKey.get(pk) || 0));
     }
   }
   return syncedByKey;
@@ -1097,7 +1097,7 @@ async function renderQuestList() {
 
   // Totals
   const doneQ = QL.quests.filter(q => statusOf(q.title) === 2);
-  $("qpLine").textContent = `Completed ${doneQ.length} of ${QL.quests.length} quests · ${doneQ.reduce((n, q) => n + q.qp, 0)} quest points`;
+  $("qpLine").textContent = `${VERSION} · Completed ${doneQ.length} of ${QL.quests.length} quests · ${doneQ.reduce((n, q) => n + q.qp, 0)} quest points`;
   const um = unmatchedCompleted();
   if (um.length) $("qpLine").title = "Completed but not in the wiki's quest list (usually miniquests): " + um.join(", ");
 
