@@ -259,6 +259,7 @@ function extract(html) {
     const th = tr.querySelector("th"), td = tr.querySelector("td");
     if (!th || !td) continue;
     const label = tidy(th.textContent), text = tidy(toText(td));
+    if (/league/i.test(label)) continue;
     if (!text) continue;
     const kind = /requirement/i.test(label) ? "req" : /item|recommended/i.test(label) ? "items" : "";
     const items = kind ? reqItems(td) : null;
@@ -296,11 +297,22 @@ function extract(html) {
       steps.push(step); lastStep = step;
     }
     if (el.matches("p") && heading && !PREP.test(heading)) {
+      const pimgs = imgsOf(el);
+      if (pimgs.length) { if (lastStep) attach(lastStep, pimgs); else pending.push(...pimgs); }
       const text = tidy(toText(el));
       if (text.length > 25) { const para = { section: heading, text, links: linksOf(el) }; attach(para, imgsOf(el)); paras.push(para); lastPara = para; }
     }
   }
-  return { prep, steps: steps.length >= 3 ? steps : paras };
+  const out = steps.length >= 3 ? steps : paras;
+  // A step that says "picture"/"image" but has none: borrow it from the step right next to it
+  const wants = st => /\b(picture|image|pictured|screenshot|shown below|shown above|see map)\b/i.test(st.text);
+  out.forEach((st, k) => {
+    if (!wants(st) || (st.imgs && st.imgs.length)) return;
+    for (const n of [out[k + 1], out[k - 1]]) {
+      if (n && n.imgs && n.imgs.length && !wants(n)) { st.imgs = n.imgs; n.imgs = []; break; }
+    }
+  });
+  return { prep, steps: out };
 }
 
 // =====================================================================
@@ -528,7 +540,7 @@ async function showLocation(step) {
 // =====================================================================
 const SR = { menus: 0, lastKind: "", gone: 0, talked: false, talkedName: "", globals: [], on: false, reader: null, capture: null, timer: null, lastTitle: "", prevKey: "", candKey: "", candCount: 0, seqPtr: 0, stepInit: false, showing: false };
 
-const VERSION = "v5.4";
+const VERSION = "v5.5";
 function setSR(on, text) {
   SR.on = on;
   text = VERSION + " · " + text;
