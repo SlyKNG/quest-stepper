@@ -93,7 +93,7 @@
     <details id="importBox"><summary>Sync didn't work? Import instead</summary>
       <ol class="small" style="padding-left:18px;margin:6px 0">
         <li><a href="#" id="importOpen" target="_blank" rel="noopener">Open your quest data</a> (type your name above first). A page of text opens.</li>
-        <li>On that page press <b>Ctrl+A</b>, then <b>Ctrl+C</b>.</li>
+        <li>If that page has tabs at the top (Firefox), click <b>Raw Data</b> first. Then press <b>Ctrl+A</b>, then <b>Ctrl+C</b>.</li>
         <li>Click in the box below, press <b>Ctrl+V</b>, then <b>Import</b>.</li>
       </ol>
       <textarea id="importText" rows="3" style="width:100%;background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:6px" placeholder="Paste here"></textarea>
@@ -420,7 +420,7 @@ async function showLocation(step) {
 // =====================================================================
 const SR = { menus: 0, lastKind: "", gone: 0, talked: false, talkedName: "", globals: [], on: false, reader: null, capture: null, timer: null, lastTitle: "", prevKey: "", candKey: "", candCount: 0, seqPtr: 0, stepInit: false, showing: false };
 
-const VERSION = "v4.3";
+const VERSION = "v4.5";
 function setSR(on, text) {
   SR.on = on;
   text = VERSION + " · " + text;
@@ -960,10 +960,30 @@ async function loadOptimalOrder() {
   return list;
 }
 
+// Quest names differ slightly between sources ("The", punctuation, subtitles), so match on a loose key
+const qkey = t => norm(t).replace(/^the /, "").replace(/ /g, "");
+let syncedByKey = null, syncedSrc = null;
+function syncedLookup() {
+  if (syncedSrc !== QL.synced) {
+    syncedSrc = QL.synced; syncedByKey = new Map();
+    for (const [k, v] of Object.entries(QL.synced)) syncedByKey.set(qkey(k), Math.max(v, syncedByKey.get(qkey(k)) || 0));
+  }
+  return syncedByKey;
+}
 // Completion status: 2 = completed, 1 = started, 0 = not started
 function statusOf(title) {
   if (QL.manual[title]) return 2;
-  return QL.synced[norm(title)] || 0;
+  const m = syncedLookup();
+  const k = qkey(title);
+  if (m.has(k)) return m.get(k);
+  // e.g. synced "Finale" vs wiki "Once Upon a Time in Gielinor: Finale"
+  const tail = title.includes(":") ? qkey(title.split(":").pop()) : "";
+  return (tail && tail.length > 4 && m.get(tail)) || 0;
+}
+function unmatchedCompleted() {
+  const keys = new Set();
+  for (const q of QL.quests) { keys.add(qkey(q.title)); if (q.title.includes(":")) keys.add(qkey(q.title.split(":").pop())); }
+  return Object.entries(QL.synced).filter(([k, v]) => v === 2 && !keys.has(qkey(k))).map(([k]) => k);
 }
 function setManual(title, done) {
   if (done) QL.manual[title] = 1; else delete QL.manual[title];
@@ -1021,7 +1041,7 @@ function questMapFrom(j) {
 function importData() {
   let j;
   try { j = JSON.parse($("importText").value.trim()); }
-  catch { $("syncMsg").textContent = "That doesn't look like the quest data page. Copy the whole page (Ctrl+A, Ctrl+C) and try again."; return; }
+  catch { $("syncMsg").textContent = "That's the formatted view, not the raw data. On the quest data page click \"Raw Data\" at the top (Firefox), then Ctrl+A, Ctrl+C and paste again."; return; }
   if (j.code === "NO_USER_DATA" || j.error) { $("syncMsg").textContent = "The wiki has no synced data for that name yet: " + (j.code || j.error); return; }
   const m = questMapFrom(j);
   const n = Object.keys(m).length;
@@ -1063,8 +1083,10 @@ async function renderQuestList() {
   // Totals
   const doneQ = QL.quests.filter(q => statusOf(q.title) === 2);
   $("qpLine").textContent = `Completed ${doneQ.length} of ${QL.quests.length} quests · ${doneQ.reduce((n, q) => n + q.qp, 0)} quest points`;
+  const um = unmatchedCompleted();
+  if (um.length) $("qpLine").textContent += ` · ${um.length} completed in your synced data but not matched to the wiki list: ${um.join(", ")}`;
 
-  const shown = rows.slice(0, 150);
+  const shown = rows;
   box.replaceChildren(...shown.map(({ q, ord }) => {
     const st = statusOf(q.title);
     const row = el("div", "qrow" + (st === 2 ? " done" : ""));
@@ -1082,7 +1104,6 @@ async function renderQuestList() {
     return row;
   }));
   if (!rows.length) box.textContent = "Nothing matches these filters.";
-  else if (rows.length > shown.length) box.append(el("div", "small", `Showing ${shown.length} of ${rows.length}. Use the filters to narrow it down.`));
 }
 
 function showTab(which) {
