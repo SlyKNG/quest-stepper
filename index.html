@@ -315,7 +315,7 @@ async function showLocation(step) {
 // =====================================================================
 const SR = { globals: [], on: false, reader: null, capture: null, timer: null, lastTitle: "", prevKey: "", candKey: "", candCount: 0, seqPtr: 0, stepInit: false, showing: false };
 
-const VERSION = "v2.4";
+const VERSION = "v2.5";
 function setSR(on, text) {
   SR.on = on;
   text = VERSION + " · " + text;
@@ -383,16 +383,24 @@ async function initScreenReading() {
   }
 }
 
+const D = { scans: 0, found: 0, reads: 0, err: "", last: "" };
+function srLive(msg) {
+  D.last = msg;
+  setSR(true, `Screen reading: on · ${msg} · scans ${D.scans}, box seen ${D.found}, read ${D.reads}` + (D.err ? ` · last error: ${D.err}` : ""));
+}
 function tick() {
-  if (!Q || !alt1.rsLinked) return;
+  if (!Q) return srLive("open a quest to start scanning");
+  if (!alt1.rsLinked) return srLive("not linked to the game: click on the RuneScape window");
   let img, d = null;
-  try { img = SR.capture(); } catch { return; }
-  if (!img) return;
+  try { img = SR.capture(); } catch (e) { D.err = "capture: " + e.message; return srLive("couldn't capture the screen"); }
+  if (!img) { D.err = "capture returned nothing"; return srLive("couldn't capture the screen"); }
+  D.scans++;
   try {
     if (!SR.reader.pos) { const p = SR.reader.find(img); if (p && !SR.reader.pos) SR.reader.pos = p; }
-    if (SR.reader.pos) d = SR.reader.read(img) || null;
+    if (SR.reader.pos) { D.found++; d = SR.reader.read(img) || null; if (d) D.reads++; }
     if (!d) SR.reader.pos = null;
-  } catch { SR.reader.pos = null; d = null; }
+  } catch (e) { D.err = "read: " + e.message; SR.reader.pos = null; d = null; }
+  srLive(d ? "reading dialogue" : "no dialogue box on screen");
   handleDialog(d);
 }
 
