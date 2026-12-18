@@ -358,7 +358,7 @@ function go(i) {
   $("prev").disabled = Q.i === 0;
   $("next").textContent = Q.i === n - 1 ? "Quest complete ✓" : "Next step ▶";
   [...$("list").children].forEach((li, k) => { li.className = k < Q.i ? "done" : k === Q.i ? "cur" : ""; });
-  if (changed || !SR.stepInit) { SR.prevKey = ""; SR.seqPtr = 0; SR.stepInit = true; SR.talked = false; SR.gone = 0; }
+  if (changed || !SR.stepInit) { SR.prevKey = ""; SR.seqPtr = 0; SR.stepInit = true; SR.talked = false; SR.gone = 0; SR.menus = 0; SR.lastKind = ""; }
   showLocation(s);
   drawStepOverlay();
 }
@@ -418,9 +418,9 @@ async function showLocation(step) {
 // =====================================================================
 // Screen reading (Alt1 only): reads the NPC dialogue box
 // =====================================================================
-const SR = { gone: 0, talked: false, talkedName: "", globals: [], on: false, reader: null, capture: null, timer: null, lastTitle: "", prevKey: "", candKey: "", candCount: 0, seqPtr: 0, stepInit: false, showing: false };
+const SR = { menus: 0, lastKind: "", gone: 0, talked: false, talkedName: "", globals: [], on: false, reader: null, capture: null, timer: null, lastTitle: "", prevKey: "", candKey: "", candCount: 0, seqPtr: 0, stepInit: false, showing: false };
 
-const VERSION = "v4.2";
+const VERSION = "v4.3";
 function setSR(on, text) {
   SR.on = on;
   text = VERSION + " · " + text;
@@ -672,13 +672,14 @@ function onChatLine(text) {
   const t = text.replace(/^\[?\d{1,2}:\d{2}(:\d{2})?\]?\s*/, "").trim();
   if (!t || /news:|music track|logged (in|out)|has received|has achieved/i.test(t)) return;
   const ci = t.indexOf(":");
-  if (ci > 0 && ci <= 13) return;                 // "Name: message" = a player talking
+  if (ci > 0 && ci <= 30 && t.slice(0, ci).trim().split(/\s+/).length <= 4) return;   // "Name: message" = a player or NPC talking
   CR.last = t;
   if (!Q) return;
   if (/quest complete|complete(d)? (a |the )?quest/i.test(t)) {
     go(Q.steps.length - 1); markQuestDone(Q.title); status("🎉 Quest complete! Marked as completed in your quest list.", 8000); return;
   }
   if (Date.now() < CR.cooldown || Q.i >= Q.steps.length - 1) return;
+  if (SR.showing || SR.gone < 10) return;          // a conversation is on screen or just ended
   const step = Q.steps[Q.i], sw = new Set(words(step.text));
   let score = words(t).filter(w => sw.has(w)).length;
   if ((step.links || []).some(l => l.length >= 4 && (" " + norm(t) + " ").includes(" " + norm(l) + " "))) score += 2;
@@ -838,7 +839,10 @@ function handleDialog(d) {
   if (!d) {
     if (SR.showing) { SR.showing = false; SR.lastTitle = ""; $("dlg").hidden = true; }
     SR.gone++;
-    if (SR.talked && SR.gone >= 7 && settings.endAdvance && Q.i < Q.steps.length - 1 && isTalkStep(Q.steps[Q.i])) {
+    const st = Q.steps[Q.i];
+    const menusNeeded = Math.max(parseSeq(st.text).length, expectedOpts(st.text).length);
+    if (SR.talked && SR.gone >= 12 && SR.lastKind === "text" && SR.menus >= menusNeeded &&
+        settings.endAdvance && Q.i < Q.steps.length - 1 && isTalkStep(st)) {
       SR.talked = false;
       const name = SR.talkedName;
       go(Q.i + 1);
@@ -851,6 +855,7 @@ function handleDialog(d) {
   const title = tidy(String(d.title || ""));
   const lines = (Array.isArray(d.text) ? d.text : d.text ? [d.text] : []).map(String);
   const opts = (d.opts || []).map(o => typeof o === "string" ? { text: o } : o).filter(o => o && o.text);
+  SR.lastKind = opts.length ? "opts" : "text";
 
   if (title && title !== SR.lastTitle) { SR.lastTitle = title; if (settings.auto) autoAdvance(title); }
   if (title && mentions(Q.steps[Q.i], title)) { SR.talked = true; SR.talkedName = title; }
@@ -859,7 +864,7 @@ function handleDialog(d) {
   if (opts.length) {
     const key = opts.map(o => norm(o.text)).join("|");
     if (key === SR.candKey) SR.candCount++; else { SR.candKey = key; SR.candCount = 1; }
-    if (SR.candCount === 2 && key !== SR.prevKey) { if (SR.prevKey) SR.seqPtr++; SR.prevKey = key; }
+    if (SR.candCount === 2 && key !== SR.prevKey) { if (SR.prevKey) SR.seqPtr++; SR.prevKey = key; SR.menus++; }
   }
   const sug = opts.length ? suggestOption(opts) : -1;
   renderDialog(title, lines, opts, sug);
