@@ -7,6 +7,7 @@
 <style>
   :root { --bg:#14181d; --panel:#1e242b; --line:#2e3740; --text:#e6e1d3; --dim:#9aa3ab; --gold:#d8b45a; --green:#6fbf73; }
   * { box-sizing:border-box; }
+  [hidden] { display:none !important; }
   body { margin:0; font:14px/1.45 system-ui, sans-serif; background:var(--bg); color:var(--text); }
   header { position:sticky; top:0; z-index:2; padding:8px; background:var(--bg); border-bottom:1px solid var(--line); }
   input[type=text] { width:100%; padding:8px 10px; border-radius:6px; border:1px solid var(--line); background:var(--panel); color:var(--text); font:inherit; }
@@ -374,7 +375,7 @@ async function showLocation(step) {
 // =====================================================================
 const SR = { gone: 0, talked: false, talkedName: "", globals: [], on: false, reader: null, capture: null, timer: null, lastTitle: "", prevKey: "", candKey: "", candCount: 0, seqPtr: 0, stepInit: false, showing: false };
 
-const VERSION = "v3.2";
+const VERSION = "v3.3";
 function setSR(on, text) {
   SR.on = on;
   text = VERSION + " · " + text;
