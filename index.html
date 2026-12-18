@@ -69,6 +69,7 @@
   <div class="recent" id="recent"><span style="color:var(--dim)">Search for a quest to start.</span></div>
   <details><summary>Settings</summary>
     <label class="opt"><input type="checkbox" id="optAuto"> Auto-advance when you talk to the next NPC</label>
+    <label class="opt"><input type="checkbox" id="optEnd"> Auto-advance when a "talk to" step's conversation ends</label>
     <label class="opt"><input type="checkbox" id="optHi"> Outline the suggested chat option in-game (beta)</label>
   </details>
 </main>
@@ -96,7 +97,7 @@ const store = {
   get(k, d) { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch { return d; } },
   set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} }
 };
-const settings = Object.assign({ auto: true, highlight: true }, store.get("settings", {}));
+const settings = Object.assign({ auto: true, endAdvance: true, highlight: true }, store.get("settings", {}));
 let Q = null; // { title, wikiPage, steps:[{section,text,links}], prep:[{label,text}], i }
 
 // =====================================================================
@@ -254,7 +255,7 @@ function go(i) {
   $("prev").disabled = Q.i === 0;
   $("next").textContent = Q.i === n - 1 ? "Quest complete ✓" : "Next step ▶";
   [...$("list").children].forEach((li, k) => { li.className = k < Q.i ? "done" : k === Q.i ? "cur" : ""; });
-  if (changed || !SR.stepInit) { SR.prevKey = ""; SR.seqPtr = 0; SR.stepInit = true; }
+  if (changed || !SR.stepInit) { SR.prevKey = ""; SR.seqPtr = 0; SR.stepInit = true; SR.talked = false; SR.gone = 0; }
   showLocation(s);
 }
 
@@ -313,9 +314,9 @@ async function showLocation(step) {
 // =====================================================================
 // Screen reading (Alt1 only): reads the NPC dialogue box
 // =====================================================================
-const SR = { globals: [], on: false, reader: null, capture: null, timer: null, lastTitle: "", prevKey: "", candKey: "", candCount: 0, seqPtr: 0, stepInit: false, showing: false };
+const SR = { gone: 0, talked: false, talkedName: "", globals: [], on: false, reader: null, capture: null, timer: null, lastTitle: "", prevKey: "", candKey: "", candCount: 0, seqPtr: 0, stepInit: false, showing: false };
 
-const VERSION = "v2.5";
+const VERSION = "v2.6";
 function setSR(on, text) {
   SR.on = on;
   text = VERSION + " · " + text;
@@ -421,37 +422,71 @@ function autoAdvance(name) {
   }
 }
 function parseSeq(text) {
-  const m = /\bchat\b[^0-9✓]{0,4}([0-9✓~](?:\s*[•·,]\s*[0-9✓~])*)/i.exec(text);
+  const m = /\bchat\b[^0-9✓]{0,4}([0-9✓~](?:\s*[•·,]\s*[0-9✓~])*)/i.exec(text)
+         || /\(\s*([0-9✓~](?:\s*[•·]\s*[0-9✓~])+)\s*\)/.exec(text);
   return m ? m[1].split(/[•·,]/).map(t => t.trim()).filter(Boolean) : [];
+}
+// Option texts the wiki lists under a step, e.g. "3 Why are you following Zilyana, then?"
+function expectedOpts(text) {
+  return text.split("\n").map(l => /^[•◦]?\s*([0-9✓~])\s+(.{3,})$/.exec(l.trim())).filter(Boolean).map(m => m[2]);
+}
+function similarity(a, b) {
+  const A = norm(a).split(" ").filter(w => w.length > 1), B = new Set(norm(b).split(" ").filter(w => w.length > 1));
+  if (!A.length || !B.size) return 0;
+  return A.filter(w => B.has(w)).length / Math.max(A.length, B.size);
 }
 function suggestOption(opts) {
   const step = Q.steps[Q.i];
+  // Best: the wiki spells out the option text
+  let best = -1, bestScore = 0.55;
+  for (const want of expectedOpts(step.text)) opts.forEach((o, k) => {
+    const sc = similarity(o.text, want);
+    if (sc > bestScore) { bestScore = sc; best = k; }
+  });
+  if (best >= 0) return best;
+  // Next: follow the number sequence, e.g. (3•3)
   const seq = parseSeq(step.text);
   if (seq.length && SR.seqPtr < seq.length) {
     const t = seq[SR.seqPtr];
     if (/^\d+$/.test(t) && +t - 1 < opts.length) return +t - 1;
     if (t === "✓") { const y = opts.findIndex(o => /\b(yes|accept|start|sure|okay|ok)\b/i.test(o.text)); if (y >= 0) return y; }
   }
+  // Last resort: the option sharing the most words with the step
   const sw = new Set(words(step.text));
-  let best = -1, score = 1;
+  let score = 1;
   opts.forEach((o, k) => {
-    const s = words(o.text).filter(w => sw.has(w)).length + (/\bquest\b/i.test(o.text) ? 1 : 0);
-    if (s > score) { score = s; best = k; }
+    const sc = words(o.text).filter(w => sw.has(w)).length + (/\bquest\b/i.test(o.text) ? 1 : 0);
+    if (sc > score) { score = sc; best = k; }
   });
   return best;
+}
+
+// A step that is just a conversation, e.g. "After the cutscenes, talk to Kree'arra (3•3)"
+function isTalkStep(step) {
+  const first = step.text.split("\n")[0];
+  return /\b(talk|speak|return|report( back)?) to\b/i.test(first) && !/\b(then|kill|defeat|fight|use|search|pick|mine|chop|cook|smith|craft|go to|run to|enter|climb)\b/i.test(first);
 }
 
 function handleDialog(d) {
   if (!d) {
     if (SR.showing) { SR.showing = false; SR.lastTitle = ""; $("dlg").hidden = true; }
+    SR.gone++;
+    if (SR.talked && SR.gone >= 7 && settings.endAdvance && Q.i < Q.steps.length - 1 && isTalkStep(Q.steps[Q.i])) {
+      SR.talked = false;
+      const name = SR.talkedName;
+      go(Q.i + 1);
+      status(`Finished talking to ${name}: moved to step ${Q.i + 1}`, 5000);
+    }
     return;
   }
   SR.showing = true;
+  SR.gone = 0;
   const title = tidy(String(d.title || ""));
   const lines = (Array.isArray(d.text) ? d.text : d.text ? [d.text] : []).map(String);
   const opts = (d.opts || []).map(o => typeof o === "string" ? { text: o } : o).filter(o => o && o.text);
 
   if (title && title !== SR.lastTitle) { SR.lastTitle = title; if (settings.auto) autoAdvance(title); }
+  if (title && mentions(Q.steps[Q.i], title)) { SR.talked = true; SR.talkedName = title; }
 
   // Count distinct option menus (stable for 2 reads) to follow chat sequences like "Chat 2•1•3"
   if (opts.length) {
@@ -531,6 +566,8 @@ document.addEventListener("keydown", e => {
 });
 $("optAuto").checked = settings.auto;
 $("optHi").checked = settings.highlight;
+$("optEnd").checked = settings.endAdvance;
+$("optEnd").onchange = e => { settings.endAdvance = e.target.checked; store.set("settings", settings); };
 $("optAuto").onchange = e => { settings.auto = e.target.checked; store.set("settings", settings); };
 $("optHi").onchange = e => { settings.highlight = e.target.checked; store.set("settings", settings); };
 
