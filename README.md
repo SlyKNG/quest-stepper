@@ -11,7 +11,7 @@ Search for a quest and Quest Stepper pulls the steps from the RuneScape Wiki, us
 - **Requirements and items** for the quest, from the wiki's quest details box.
 - **Where to go:** for each step, it finds the NPC or place the step links to and shows its location from the wiki, with a map when the wiki has one.
 - **Dialogue reading (Alt1 only):**
-  - Reads the NPC dialogue box while you play.
+  - Reads the NPC dialogue box while you play. It recognises the current tan/parchment dialogue box itself and reads its text with OCR (Tesseract). The older dark-style box is read with Alt1's own dialogue library.
   - **Auto-advance:** when you start talking to an NPC who belongs to one of the next few steps, the guide jumps to that step.
   - **Chat option hints:** when dialogue options appear, it marks which one to pick. It follows the wiki's chat sequences (like "Chat 2•1•✓") where the guide has them, and otherwise picks the option that best matches the step.
   - **In-game outline (beta):** draws a gold box around the suggested option. You can turn this off in Settings.
@@ -46,7 +46,7 @@ If `appconfig.json` changes (for example, new permissions), remove the app from 
 
 ## Troubleshooting
 
-- **"couldn't load Alt1's reader"**: the dialogue-reading code is loaded from a public package CDN (jsDelivr, with unpkg as a backup). Tap the status line to see which libraries loaded. If both are blocked or down, the app still works without screen reading.
+- **"couldn't load the reader"**: the reading code (Alt1's libraries and Tesseract OCR) is loaded from public CDNs (jsDelivr, with unpkg as a backup for Alt1's libraries). The first load can take about 10 seconds. Tap the status line to see which libraries loaded. If both are blocked or down, the app still works without screen reading.
 - **The dialogue isn't detected**: try the default interface layout and a UI scale of 100%, and make sure the dialogue box is fully visible.
 - **It jumps to the wrong step**: turn off auto-advance in Settings, on the home screen.
 - **The gold outline is in the wrong place**: turn off the in-game outline in Settings. The hint still shows in the app.
@@ -59,6 +59,6 @@ If `appconfig.json` changes (for example, new permissions), remove the app from 
 
 ## Credits
 
-Quest text and location data come from the [RuneScape Wiki](https://runescape.wiki) (CC BY-NC-SA 3.0). Dialogue reading uses the open-source Alt1 libraries (`@alt1/base`, `@alt1/dialog`) by Skillbert.
+Quest text and location data come from the [RuneScape Wiki](https://runescape.wiki) (CC BY-NC-SA 3.0). Dialogue reading uses the open-source Alt1 libraries (`@alt1/base`, `@alt1/dialog`) by Skillbert, and [Tesseract.js](https://github.com/naptha/tesseract.js) for OCR.
 
 Quest Stepper isn't affiliated with Jagex. Like any third-party tool, use it at your own risk.

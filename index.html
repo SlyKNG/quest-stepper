@@ -316,7 +316,7 @@ async function showLocation(step) {
 // =====================================================================
 const SR = { gone: 0, talked: false, talkedName: "", globals: [], on: false, reader: null, capture: null, timer: null, lastTitle: "", prevKey: "", candKey: "", candCount: 0, seqPtr: 0, stepInit: false, showing: false };
 
-const VERSION = "v2.6";
+const VERSION = "v3.0";
 function setSR(on, text) {
   SR.on = on;
   text = VERSION + " · " + text;
@@ -355,6 +355,119 @@ const findIn = (list, test) => {
   return null;
 };
 
+// ---------------------------------------------------------------------
+// Current RS3 dialogue box (tan border, parchment background).
+// Found by its top-left corner, then read with Tesseract OCR.
+// ---------------------------------------------------------------------
+const TL_CORNER = "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAABPklEQVR4XqWTwUoDMRCG/5kNi2CxYBHEk4Jv4Nm7F19Wrx6Kb+AbeLdapFSEbjIyM0k2PQhbHdiQhMw3//zJ0tXlORgBOaRMpka4uV7g4myGPvDByRrh/u4Wp4u5fG/W2G4+wSGAaWp9IHB/LA+PT0jpTwIQnpdLvK+/sBvi9LJNBK2syS+vWwRmDHF3EKjaDwj6PuCIOoDYIESA2TEOIBBEEpIISDACmBnzkxneVh/KygAnuKlk28wEScAQI4gIXuofUVuIMZo0LaPkEjoTIevK5npbJozsXOMBeV8qq3OAiNHcgoaoO52eIWkBepYNYFV0/duLMl/ck6rAN1SqiXMF9dcw8eNKANGhBZh8RexJ9sTcsbfkJuUW0/4tpCHWlPKwRzW5pfxGFKaceo16v8Ut5ZevPKhiajHURTB+AMVCbgeeEtOwAAAAAElFTkSuQmCC";
+const NB = { tpl: null, ocr: null, busy: false, key: "", result: null, box: null };
+
+function b64ToImageData(b64) {
+  return new Promise((res, rej) => {
+    const im = new Image();
+    im.onload = () => {
+      const c = document.createElement("canvas"); c.width = im.width; c.height = im.height;
+      const g = c.getContext("2d"); g.drawImage(im, 0, 0);
+      res(g.getImageData(0, 0, c.width, c.height));
+    };
+    im.onerror = () => rej(new Error("template image"));
+    im.src = "data:image/png;base64," + b64;
+  });
+}
+async function initNewBox() {
+  NB.tpl = await b64ToImageData(TL_CORNER);
+  await loadScript("https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js");
+  if (typeof Tesseract === "undefined") throw new Error("OCR library missing");
+  NB.ocr = await Tesseract.createWorker("eng");
+}
+
+// Border colours of the box edge, outside to inside
+const EDGE = [[77, 61, 38], [99, 80, 50], [154, 126, 78]];
+function scanEdge(id, from) {
+  const n = id.width * id.height;
+  const px = k => [id.data[k * 4], id.data[k * 4 + 1], id.data[k * 4 + 2]];
+  const near = (a, b) => Math.abs(a[0] - b[0]) + Math.abs(a[1] - b[1]) + Math.abs(a[2] - b[2]) <= 30;
+  for (let k = from; k < n - 3; k++) if (near(px(k), EDGE[0]) && near(px(k + 1), EDGE[1]) && near(px(k + 2), EDGE[2])) return k;
+  return -1;
+}
+function findNewBox(img) {
+  const hits = img.findSubimage(NB.tpl);
+  if (!hits || !hits.length) return null;
+  const bx = hits[0].x, by = hits[0].y;
+  const row = img.toData(bx, by + 30, Math.min(1100, img.width - bx), 1);
+  const r = scanEdge(row, 100);
+  if (r < 0) return null;
+  const w = r + 4;
+  const cx = bx + Math.min(400, w - 20);
+  const col = img.toData(cx, by, 1, Math.min(700, img.height - by));
+  const b = scanEdge(col, 40);
+  if (b < 0) return null;
+  const h = b + 4;
+  // Gold "continue" button along the bottom middle?
+  const strip = img.toData(bx + Math.round(w / 2) - 30, by + h - 17, 60, 1);
+  let gold = 0;
+  for (let k = 0; k < 60; k++) { const R = strip.data[k * 4], B = strip.data[k * 4 + 2]; if (R > 140 && R - B > 80) gold++; }
+  return { x: bx, y: by, w, h, cont: gold > 30 };
+}
+function quickKey(id) {
+  let h = 0;
+  for (let k = 0; k < id.data.length; k += 28) h = (h * 31 + id.data[k]) | 0;
+  return h;
+}
+function prepCanvas(id, scale) {
+  const src = document.createElement("canvas"); src.width = id.width; src.height = id.height;
+  src.getContext("2d").putImageData(id, 0, 0);
+  const c = document.createElement("canvas"); c.width = id.width * scale; c.height = id.height * scale;
+  const g = c.getContext("2d"); g.imageSmoothingEnabled = true; g.imageSmoothingQuality = "high";
+  g.drawImage(src, 0, 0, c.width, c.height);
+  const d = g.getImageData(0, 0, c.width, c.height), px = d.data;
+  let sum = 0;
+  for (let k = 0; k < px.length; k += 4) sum += 0.299 * px[k] + 0.587 * px[k + 1] + 0.114 * px[k + 2];
+  const darkText = sum / (px.length / 4) > 110;   // parchment = dark text, title bar = light text
+  for (let k = 0; k < px.length; k += 4) {
+    const l = 0.299 * px[k] + 0.587 * px[k + 1] + 0.114 * px[k + 2];
+    const ink = darkText ? l < 120 : l > 130;
+    px[k] = px[k + 1] = px[k + 2] = ink ? 0 : 255; px[k + 3] = 255;
+  }
+  g.putImageData(d, 0, 0);
+  return c;
+}
+async function ocr(canvas, psm) {
+  await NB.ocr.setParameters({ tessedit_pageseg_mode: String(psm) });
+  const r = await NB.ocr.recognize(canvas);
+  return r.data;
+}
+async function readNewBox(img, box) {
+  const S = 3;
+  const tr = { x: box.x + Math.round(box.w / 2) - 150, y: box.y + 5, w: 300, h: 30 };
+  const br = box.cont
+    ? { x: box.x + 140, y: box.y + 40, w: box.w - 148, h: box.h - 70 }
+    : { x: box.x + 10, y: box.y + 40, w: box.w - 20, h: box.h - 48 };
+  const tId = img.toData(tr.x, tr.y, tr.w, tr.h), bId = img.toData(br.x, br.y, br.w, br.h);
+  const key = box.x + "," + box.y + "," + box.h + "," + box.cont + ":" + quickKey(tId) + ":" + quickKey(bId);
+  if (key === NB.key) return;            // nothing changed on screen
+  if (NB.busy) return;
+  NB.busy = true;
+  try {
+    const t = await ocr(prepCanvas(tId, S), 7);
+    const b = await ocr(prepCanvas(bId, S), 6);
+    const title = tidy(t.text).replace(/^[^A-Za-z]+|[^A-Za-z]+$/g, "");
+    const lines = (b.lines || []).map(l => ({ text: tidy(l.text), bb: l.bbox })).filter(l => /[A-Za-z]{2}/.test(l.text));
+    const textLines = lines.length ? lines.map(l => l.text) : tidy(b.text).split("\n");
+    const res = { title, text: null, opts: null };
+    if (box.cont) res.text = textLines;
+    else res.opts = lines.map(l => ({
+      text: l.text.replace(/^[^A-Za-z]+/, ""),
+      exact: true,
+      x: br.x + Math.round(l.bb.x0 / S) - 6, y: br.y + Math.round(l.bb.y0 / S) - 3,
+      width: Math.round((l.bb.x1 - l.bb.x0) / S) + 12, height: Math.round((l.bb.y1 - l.bb.y0) / S) + 6
+    }));
+    NB.key = key; NB.result = res; D.reads++;
+    if (NB.box) handleDialog(res);
+  } catch (e) { D.err = "ocr: " + e.message; }
+  NB.busy = false;
+}
+
 async function initScreenReading() {
   // Alt1 exposes a global "alt1" object; it isn't always on window, and can appear a moment after load.
   const hasAlt1 = () => typeof alt1 !== "undefined" && alt1 !== null;
@@ -368,19 +481,25 @@ async function initScreenReading() {
   try { alt1.identifyAppUrl("./appconfig.json"); } catch {}
   if (!alt1.permissionPixel) return setSR(false, "Screen reading: off (Alt1 hasn't given this app the 'view screen' permission. Remove and re-add the app.)");
   try {
+    setSR(false, "Screen reading: loading (first time can take ~10 seconds)…");
     const base = await loadGlobal("@alt1/base");
     const A1 = findIn(base, c => typeof c.captureHoldFullRs === "function");
     if (!A1) throw new Error("base library loaded but capture function not found");
-    await loadGlobal("@alt1/ocr");   // the dialog reader needs this first
-    const dlg = await loadGlobal("@alt1/dialog");
-    const Reader = findIn(dlg, c => typeof c === "function" && c.prototype && typeof c.prototype.read === "function");
-    if (!Reader) throw new Error("dialog library loaded but reader not found");
-    SR.reader = new Reader();
     SR.capture = () => A1.captureHoldFullRs();
+    // Current dialogue style (our own detector + OCR)
+    try { await initNewBox(); } catch (e) { NB.tpl = null; SR.globals.push("ocr failed: " + e.message); }
+    // Older dark dialogue style (Alt1's own reader) - optional
+    try {
+      await loadGlobal("@alt1/ocr");
+      const dlg = await loadGlobal("@alt1/dialog");
+      const Reader = findIn(dlg, c => typeof c === "function" && c.prototype && typeof c.prototype.read === "function");
+      if (Reader) SR.reader = new Reader();
+    } catch (e) { SR.globals.push("old reader failed: " + e.message); }
+    if (!NB.ocr && !SR.reader) throw new Error("no reader could be loaded");
     setSR(true, "Screen reading: on");
     SR.timer = setInterval(tick, 600);
   } catch (e) {
-    setSR(false, "Screen reading: off (couldn't load Alt1's reader: " + e.message + ")");
+    setSR(false, "Screen reading: off (couldn't load the reader: " + e.message + ")");
   }
 }
 
@@ -392,15 +511,34 @@ function srLive(msg) {
 function tick() {
   if (!Q) return srLive("open a quest to start scanning");
   if (!alt1.rsLinked) return srLive("not linked to the game: click on the RuneScape window");
-  let img, d = null;
+  let img;
   try { img = SR.capture(); } catch (e) { D.err = "capture: " + e.message; return srLive("couldn't capture the screen"); }
   if (!img) { D.err = "capture returned nothing"; return srLive("couldn't capture the screen"); }
   D.scans++;
-  try {
-    if (!SR.reader.pos) { const p = SR.reader.find(img); if (p && !SR.reader.pos) SR.reader.pos = p; }
-    if (SR.reader.pos) { D.found++; d = SR.reader.read(img) || null; if (d) D.reads++; }
-    if (!d) SR.reader.pos = null;
-  } catch (e) { D.err = "read: " + e.message; SR.reader.pos = null; d = null; }
+
+  // 1) Current tan dialogue box
+  if (NB.ocr) {
+    let box = null;
+    try { box = findNewBox(img); } catch (e) { D.err = "find: " + e.message; }
+    NB.box = box;
+    if (box) {
+      D.found++;
+      srLive(NB.busy ? "reading dialogue…" : "dialogue box found");
+      readNewBox(img, box);
+      if (NB.result && !NB.busy) handleDialog(NB.result);
+      return;
+    }
+    NB.key = ""; NB.result = null;
+  }
+  // 2) Older dark dialogue box via Alt1's reader
+  let d = null;
+  if (SR.reader) {
+    try {
+      if (!SR.reader.pos) { const p = SR.reader.find(img); if (p && !SR.reader.pos) SR.reader.pos = p; }
+      if (SR.reader.pos) { D.found++; d = SR.reader.read(img) || null; if (d) D.reads++; }
+      if (!d) SR.reader.pos = null;
+    } catch (e) { D.err = "read: " + e.message; SR.reader.pos = null; d = null; }
+  }
   srLive(d ? "reading dialogue" : "no dialogue box on screen");
   handleDialog(d);
 }
@@ -520,10 +658,10 @@ function outline(o) {
   try {
     if (!alt1.permissionOverlay) return;
     const w = o.width ?? o.w, h = o.height ?? o.h ?? 20;
-    const x = Number.isFinite(o.buttonx) ? o.buttonx : o.x, y = o.y - 5;
+    const x = o.exact ? o.x : Number.isFinite(o.buttonx) ? o.buttonx : o.x, y = o.exact ? o.y : o.y - 5;
     if (![x, y, w, h].every(Number.isFinite)) return;
     const gold = (255 << 24) + (216 << 16) + (180 << 8) + 90;
-    alt1.overLayRect(gold, x, y, w + (o.x - x), h, 700, 2);
+    alt1.overLayRect(gold, x, y, o.exact ? w : w + (o.x - x), h, 700, 2);
   } catch {}
 }
 
