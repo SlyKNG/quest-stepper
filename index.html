@@ -53,6 +53,11 @@
   summary { cursor:pointer; color:var(--dim); }
   .prep-item { white-space:pre-line; margin:8px 0; }
   .prep-item b { color:var(--gold); display:block; font-size:12px; }
+  .req { white-space:normal; }
+  .req .mk { display:inline-block; width:14px; text-align:center; }
+  .req.ok { color:var(--green); }
+  .req.no { color:#e07a6a; }
+  .req.part { color:var(--gold); }
   #list { padding-left:22px; margin:8px 0; }
   #list li { white-space:pre-line; margin:6px 0; cursor:pointer; color:var(--dim); }
   #list li.done { text-decoration:line-through; opacity:.55; }
@@ -220,6 +225,27 @@ function imgsOf(el) {
 const SKIP = /reward|required for|trivia|reference|music|transcript|gallery|update history|achievement|navigation|see also|changes|credits|official|dialogue|sources/i;
 const PREP = /requirement|items?\b|recommended|details|getting started|preparation|before you/i;
 
+// Requirements as a list we can check: [{ text, depth, link }]
+function reqItems(td) {
+  const out = [];
+  const walk = (list, depth) => {
+    for (const li of list.children) {
+      if (li.tagName !== "LI") continue;
+      const c = li.cloneNode(true);
+      c.querySelectorAll("ul,ol").forEach(x => x.remove());
+      const text = tidy(toText(c));
+      const a = c.querySelector("a[title]");
+      if (text) out.push({ text, depth, link: a ? a.getAttribute("title") : "" });
+      for (const sub of li.querySelectorAll(":scope > ul, :scope > ol")) walk(sub, depth + 1);
+    }
+  };
+  for (const list of td.querySelectorAll("ul,ol")) {
+    const outer = list.parentElement && list.parentElement.closest("li");
+    if (!outer || !td.contains(outer)) walk(list, 0);
+  }
+  return out;
+}
+
 function extract(html) {
   const doc = new DOMParser().parseFromString(html, "text/html");
   const root = doc.querySelector(".mw-parser-output") || doc.body;
@@ -228,7 +254,11 @@ function extract(html) {
   const qd = root.querySelector("table.questdetails");
   if (qd) for (const tr of qd.querySelectorAll("tr")) {
     const th = tr.querySelector("th"), td = tr.querySelector("td");
-    if (th && td) { const text = tidy(toText(td)); if (text) prep.push({ label: tidy(th.textContent), text }); }
+    if (!th || !td) continue;
+    const label = tidy(th.textContent), text = tidy(toText(td));
+    if (!text) continue;
+    const items = /requirement/i.test(label) ? reqItems(td) : null;
+    prep.push(items && items.length ? { label, text, items } : { label, text });
   }
 
   let heading = "", pending = [], lastStep = null, lastPara = null;
@@ -318,9 +348,7 @@ function renderQuest() {
   $("qname").textContent = Q.title;
   $("wiki").href = "https://runescape.wiki/w/" + encodeURIComponent(Q.wikiPage.replace(/ /g, "_"));
   $("prep").hidden = !Q.prep.length;
-  $("prepBody").replaceChildren(...Q.prep.map(p => {
-    const d = el("div", "prep-item"); d.append(el("b", "", p.label), document.createTextNode(p.text)); return d;
-  }));
+  renderPrep();
   $("list").replaceChildren(...Q.steps.map((s, i) => { const li = el("li", "", s.text); li.onclick = () => go(i); return li; }));
   go(Q.i);
 }
@@ -342,6 +370,44 @@ function openLightbox(im) {
   pic.onerror = () => { pic.onerror = null; pic.src = im.src; };   // fall back to the thumbnail
   pic.src = im.full;
   lb.hidden = false;
+}
+
+const SKILLS = "attack strength defence ranged prayer magic constitution summoning crafting mining smithing fishing cooking firemaking woodcutting runecrafting dungeoneering fletching agility herblore thieving slayer farming construction hunter divination invention archaeology necromancy".split(" ");
+function checkReq(it) {
+  // Skill, e.g. "75 Agility" or "75 Agility [B]"
+  const sk = /^(\d+)\s+([A-Za-z]+)/.exec(it.text);
+  if (sk && SKILLS.includes(sk[2].toLowerCase())) {
+    const lv = QL.levels[sk[2].toLowerCase()];
+    if (lv == null) return { mark: "", note: "" };
+    return lv >= +sk[1] ? { mark: "ok", note: ` (you: ${lv})` } : { mark: "no", note: ` (you: ${lv})` };
+  }
+  // Quest
+  if (it.link && QL.quests && (QL.quests.some(q => q.title === it.link) || /miniquest/i.test(it.text))) {
+    const st = statusOf(it.link);
+    return st === 2 ? { mark: "ok", note: "" } : st === 1 ? { mark: "part", note: " (started)" } : { mark: "no", note: "" };
+  }
+  return { mark: "", note: "" };
+}
+function renderPrep() {
+  if (!Q) return;
+  $("prepBody").replaceChildren(...Q.prep.map(p => {
+    const d = el("div", "prep-item");
+    d.append(el("b", "", p.label));
+    if (!p.items) { d.append(document.createTextNode(p.text)); return d; }
+    let missing = 0;
+    for (const it of p.items) {
+      const r = checkReq(it);
+      if (r.mark === "no" && it.depth === 0) missing++;
+      const row = el("div", "req " + r.mark);
+      row.style.paddingLeft = (it.depth * 14) + "px";
+      row.append(el("span", "mk", r.mark === "ok" ? "✓" : r.mark === "no" ? "✗" : r.mark === "part" ? "◐" : "•"), document.createTextNode(" " + it.text + r.note));
+      d.append(row);
+    }
+    if (missing) d.insertBefore(el("div", "small", `${missing} top-level requirement${missing > 1 ? "s" : ""} not met yet`), d.children[1]);
+    if (!Object.keys(QL.levels).length) d.append(el("div", "small", "Import your quest data (Quest list tab) to check skill levels too."));
+    return d;
+  }));
+  if (!QL.quests) loadQuestTable().then(l => { QL.quests = l; renderPrep(); }).catch(() => {});
 }
 
 function go(i) {
@@ -420,7 +486,7 @@ async function showLocation(step) {
 // =====================================================================
 const SR = { menus: 0, lastKind: "", gone: 0, talked: false, talkedName: "", globals: [], on: false, reader: null, capture: null, timer: null, lastTitle: "", prevKey: "", candKey: "", candCount: 0, seqPtr: 0, stepInit: false, showing: false };
 
-const VERSION = "v4.7";
+const VERSION = "v5.0";
 function setSR(on, text) {
   SR.on = on;
   text = VERSION + " · " + text;
@@ -536,10 +602,14 @@ function prepCanvas(id, scale) {
   g.putImageData(d, 0, 0);
   return c;
 }
-async function ocr(canvas, psm) {
-  await NB.ocr.setParameters({ tessedit_pageseg_mode: String(psm) });
-  const r = await NB.ocr.recognize(canvas);
-  return r.data;
+let ocrLock = Promise.resolve();
+function ocr(canvas, psm) {
+  const run = ocrLock.then(async () => {
+    await NB.ocr.setParameters({ tessedit_pageseg_mode: String(psm) });
+    return (await NB.ocr.recognize(canvas)).data;
+  });
+  ocrLock = run.catch(() => {});
+  return run;
 }
 const lumAt = (id, k) => 0.299 * id.data[k * 4] + 0.587 * id.data[k * 4 + 1] + 0.114 * id.data[k * 4 + 2];
 // Option menus: each option is a dark bar with light text. Find the bars.
@@ -650,13 +720,57 @@ function drawStepOverlay() {
 // ---------------------------------------------------------------------
 // Chatbox: advance when a game message matches the current step
 // ---------------------------------------------------------------------
-const CR = { reader: null, n: 0, primed: false, cooldown: 0, state: "off", last: "" };
+const CR = { reader: null, n: 0, primed: false, cooldown: 0, state: "off", last: "",
+  top: null, bot: null, busy: false, key: "", seen: [] };
+const CHAT_TOP = "iVBORw0KGgoAAAANSUhEUgAAACQAAAAUCAYAAADlep81AAAE3ElEQVR4Xs1WWWhdVRRd+w7nvrxQxKFJMKQQNFGRgvghjQPGaBGEKDQ/pfghrX6IBY2CgtVgELFYawXB2ZqK4JBo1JYqDRRbqGmp0EHSNDYmTYhKM1lphvfudGTvm3N7X5pY/HPB5d137j77rLP2cA7dUl+N/xOcv+c1ojiGbVlL8nKVQqFQgKscxGEMy0nszDv/LjWf7fibAdsYH4uR/SbelyLDRBiB7yOXy6UL8yKBH6bEGLwQw5BdjoyxydoxGbNBRuIJwLttzXp1XSWuqaxINzB5bhwT45Pyf3xiIh0fHR0p2eTYpE8d+8ZT0ggTckzccW2cPviOJiLcdOfjZLu2jLMIru0iQJgqx+SEEE/e+GI3vbflfn3rf0yow8cGaO9JD7ZtySJGbbOoZ4coyyVq55wQc75OCQRRsBCFBYLKSUIm+WARNrXvpR8PHbuEUladLI4eH6A9J1wAySJKKRzpatU/dz+j66vzsClAxyvrdXB+GPzs2fmkzueA2ioPR79+Wh/58inNCvImTBiptuZaWUNrDU1AYd7Hjtbb9c11NfjFb6DVqlcvFa6OXo8GB/rh2IlD5XmYnZ3DwV2P6ppVic/LYWz0DzRt2knKyyGKQzFPS4tjzLIr5aB1x0/Uc+AwmAwbVaxcWeL7r5kQv546BYvncJgkL3x53/zC+8S5Z56lYL6xbRDGUsUMyTkzwVSG7FY52PbFCLFwa+9ecwmZ7V2j5DgWXMeRjZg8hEX4fdovsd/+5kfUtf+M2K1rvB6PbGiWTTLGpmNRFnEyxGFPQ5YF2SRsfT/Ap+33alaIw3ayfwhbPxuinKeQLytDGIdix1hxxQoULpzH288/oKuuLpex3T299Fb3KBx7oXdB44kHa9C8tkEYnJuew+ZXv6fIcqXiisXixSrLNjodLVRCFJeEy5Bh+L6fJiLvrGNLk1auXbKxzv3D8JQHy7KSfhNrfHVghAmJXeVVeXRua9F+EKHl2W9Jkps/mI5qfjl8TMqEw8DLqaSaPDftMyK17WJyKulXWUTaFjLsh5PfdWwEYRJiVtwUy+TUlKRKSR/Ktvns+6IVECJKJ3PYWOa5+Xk8tvUQIZrHc+vr9I31tTLtobtq8EnPn0KGN+kXAzTfUZ0SOX1mGBtf7iE/tJEv85LyZ1bLElgEdirNa+E8YzLmHNPsBwodPwwmEgBovK1Ob2iqgmtFoKiI9Y0VaFpzQ5rUr3cOUxDbKC/Ppz6lyvjc4rK9HOQc00lXZXVYGdOZuWXwmXdl+UyJm/sa6nV9tZeOZY+dukrC4LgLHUcgPkqUgpXELqkUQ+7fYLqqIcNqsUpMplgoouWeWlGAFzbPcmDbMHO4sigSsiyWU+p4328EopJkZnDZs1o8L9YxnyIYGj6LD7/ro7aPB2i2cNH/XDHGSx0D9ME3fRRGSeRYWZMCjJI+ZO4+JgyRjrH7jXWau/Zrn5+lXE6JElnS5i4j5IohCr4PskiIcTJ5Cmh7+DpZvX3XIIXalmMqimLp8K5li6G5K6WdOtmtX3KJiiONE/0j0pnL8smJLrJmLmnmLsT55SgbeYcJh3AcWw7bCzOziGIt5JiMch3mCh1r8eO5Km2wLAStqq5a9iaXRfZWWKKKn9xnDMwNkpU0uZntb+ZaYu5LTMLzPKlYHvsH0yihiFK9PooAAAAASUVORK5CYII=", CHAT_BOT = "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";
+async function initChatReader() {
+  CR.top = await b64ToImageData(CHAT_TOP);
+  CR.bot = await b64ToImageData(CHAT_BOT);
+}
+// Find the current-style chatbox by its filter/gear icons (top right) and WIKI button (bottom right)
+function findChat(img) {
+  const tops = img.findSubimage(CR.top);
+  for (const t of tops || []) {
+    const sx = Math.max(0, t.x - 60), sy = t.y + 30;
+    const bots = img.findSubimage(CR.bot, sx, sy, Math.min(140, img.width - sx), Math.min(900, img.height - sy));
+    if (bots && bots.length) {
+      const b = bots[0];
+      const y1 = b.y - 4;
+      return { x: Math.max(0, t.x - 574), y: Math.max(t.y + 26, y1 - 54), w: Math.min(t.x + 20, img.width) - Math.max(0, t.x - 574), y1 };
+    }
+  }
+  return null;
+}
 function chatTick(img) {
-  if (!CR.reader || !settings.chatAdvance) return;
   CR.n++;
+  // 1) Current-style chatbox, read with OCR
+  if (CR.top && NB.ocr) {
+    try {
+      if (!CR.pos || CR.n % 20 === 0) { CR.pos = findChat(img); if (!CR.pos) { CR.state = "not found"; return; } }
+      if (CR.n % 2 || CR.busy) return;
+      const r = CR.pos, id = img.toData(r.x, r.y, r.w, r.y1 - r.y);
+      const key = quickKey(id);
+      if (key === CR.key) { CR.state = "reading"; return; }
+      CR.busy = true;
+      ocr(prepCanvas(id, 3), 6).then(d => {
+        CR.key = key; CR.state = "reading";
+        const lines = tidy(d.text).split("\n").filter(l => /^[\[(]/.test(l));
+        for (const l of lines) {
+          const k = l.replace(/^\S*\]\s*/, "").replace(/\s+/g, "");   // ignore the timestamp (OCR sometimes misreads it)
+          if (CR.seen.includes(k)) continue;
+          CR.seen.push(k); if (CR.seen.length > 60) CR.seen.shift();
+          if (CR.primed) onChatLine(l);
+        }
+        CR.primed = true;   // lines already in chat when we started are only remembered, not acted on
+      }).catch(e => { D.err = "chat ocr: " + e.message; }).finally(() => { CR.busy = false; });
+      return;
+    } catch (e) { D.err = "chat: " + e.message; CR.pos = null; }
+  }
+  // 2) Older chatbox style via Alt1's library
+  if (!CR.reader) return;
   try {
     if (!CR.reader.pos) {
-      if (CR.n % 10 !== 1) return;                 // looking for the chatbox is slow; don't do it every scan
+      if (CR.n % 10 !== 1) return;
       CR.reader.find(img);
       if (!CR.reader.pos) { CR.state = "not found"; return; }
     }
@@ -664,17 +778,29 @@ function chatTick(img) {
     const lines = CR.reader.read(img);
     if (lines == null) { CR.state = "can't read"; return; }
     CR.state = "reading";
-    if (!CR.primed) { CR.primed = true; return; }   // ignore what was already in chat when we started
+    if (!CR.primed) { CR.primed = true; return; }
     for (const l of lines) onChatLine(String(l.text || ""));
   } catch (e) { D.err = "chat: " + e.message; CR.reader.pos = null; }
 }
 function onChatLine(text) {
   const t = text.replace(/^\[?\d{1,2}:\d{2}(:\d{2})?\]?\s*/, "").trim();
   if (!t || /news:|music track|logged (in|out)|has received|has achieved/i.test(t)) return;
+  // Level-ups, e.g. "You've just advanced an Agility level! You have reached level 76."
+  const lu = /advanced (?:a|an|your) ([A-Za-z]+) level\b.*?\blevel (\d{1,3})\b/i.exec(t);
+  if (lu && SKILLS.includes(lu[1].toLowerCase())) {
+    const sk = lu[1].toLowerCase(), lv = +lu[2];
+    if (!(QL.levels[sk] >= lv)) {
+      QL.levels[sk] = lv; store.set("levels", QL.levels);
+      status(`${lu[1]} level ${lv} saved`, 4000);
+      if (Q) renderPrep();
+    }
+    return;
+  }
   const ci = t.indexOf(":");
   if (ci > 0 && ci <= 30 && t.slice(0, ci).trim().split(/\s+/).length <= 4) return;   // "Name: message" = a player or NPC talking
   CR.last = t;
   if (!Q) return;
+  if (!settings.chatAdvance && !/quest complete|complete(d)? (a |the )?quest/i.test(t)) return;   // reading only, no step moves
   if (/quest complete|complete(d)? (a |the )?quest/i.test(t)) {
     go(Q.steps.length - 1); markQuestDone(Q.title); status("🎉 Quest complete! Marked as completed in your quest list.", 8000); return;
   }
@@ -712,6 +838,7 @@ async function initScreenReading() {
     SR.capture = () => A1.captureHoldFullRs();
     // Current dialogue style (our own detector + OCR)
     try { await initNewBox(); } catch (e) { NB.tpl = null; SR.globals.push("ocr failed: " + e.message); }
+    try { await initChatReader(); } catch (e) { SR.globals.push("chat markers failed: " + e.message); }
     // Older dark dialogue style (Alt1's own reader) - optional
     try {
       await loadGlobal("@alt1/ocr");
@@ -724,7 +851,7 @@ async function initScreenReading() {
       const CBR = findIn(cb, c => typeof c === "function" && c.prototype && typeof c.prototype.read === "function" && typeof c.prototype.find === "function");
       if (CBR) CR.reader = new CBR();
     } catch (e) { SR.globals.push("chat reader failed: " + e.message); }
-    if (!NB.ocr && !SR.reader) throw new Error("no reader could be loaded");
+    if (!NB.ocr && !SR.reader && !CR.reader) throw new Error("no reader could be loaded");
     setSR(true, "Screen reading: on");
     SR.timer = setInterval(tick, 600);
   } catch (e) {
@@ -735,11 +862,16 @@ async function initScreenReading() {
 const D = { scans: 0, found: 0, reads: 0, err: "", last: "" };
 function srLive(msg) {
   D.last = msg;
-  setSR(true, `Screen reading: on · ${msg} · scans ${D.scans}, box seen ${D.found}, read ${D.reads} · chat: ${CR.reader ? (settings.chatAdvance ? CR.state : "off") : "unavailable"}` + (D.err ? ` · last error: ${D.err}` : ""));
+  setSR(true, `Screen reading: on · ${msg} · scans ${D.scans}, box seen ${D.found}, read ${D.reads} · chat: ${CR.top || CR.reader ? CR.state : "unavailable"}` + (D.err ? ` · last error: ${D.err}` : ""));
 }
 function tick() {
-  if (!Q) return srLive("open a quest to start scanning");
   if (!alt1.rsLinked) return srLive("not linked to the game: click on the RuneScape window");
+  if (!Q) {
+    // No quest open: only watch chat (level-ups, quest completions), at half speed
+    if ((CR.idle = (CR.idle || 0) + 1) % 2) return;
+    try { const img = SR.capture(); if (img) chatTick(img); } catch {}
+    return srLive("no quest open, watching chat only");
+  }
   let img;
   try { img = SR.capture(); } catch (e) { D.err = "capture: " + e.message; return srLive("couldn't capture the screen"); }
   if (!img) { D.err = "capture returned nothing"; return srLive("couldn't capture the screen"); }
@@ -903,7 +1035,7 @@ function outline(o) {
 // =====================================================================
 // Quest list: all quests, optimal order, and what you've completed
 // =====================================================================
-const QL = { quests: null, order: null, synced: store.get("synced", {}), manual: store.get("manualDone", {}) };
+const QL = { quests: null, order: null, synced: store.get("synced", {}), manual: store.get("manualDone", {}), levels: store.get("levels", {}) };
 const DAY = 24 * 3600 * 1000;
 
 function cellText(td) { return td ? tidy(toText(td)) : ""; }
@@ -1003,6 +1135,7 @@ function unmatchedCompleted() {
 function setManual(title, done) {
   if (done) QL.manual[title] = 1; else delete QL.manual[title];
   store.set("manualDone", QL.manual);
+  if (Q) renderPrep();
 }
 function markQuestDone(title) {
   if (!title) return;
@@ -1062,7 +1195,13 @@ function importData() {
   const n = Object.keys(m).length;
   if (!n) { $("syncMsg").textContent = "No quests found in what you pasted."; return; }
   QL.synced = m; store.set("synced", m);
-  $("syncMsg").textContent = `Imported: ${Object.values(m).filter(v => v === 2).length} quests completed, ${Object.values(m).filter(v => v === 1).length} started.`;
+  const lv = {};
+  if (j.levels && typeof j.levels === "object") {
+    if (Array.isArray(j.levels)) j.levels.forEach((v, k) => { if (SKILLS[k]) lv[SKILLS[k]] = +v; });
+    else for (const [k, v] of Object.entries(j.levels)) lv[k.toLowerCase()] = +(v && typeof v === "object" ? (v.level ?? v.lvl) : v);
+  }
+  QL.levels = lv; store.set("levels", lv);
+  $("syncMsg").textContent = (Object.keys(lv).length ? `Skill levels imported for ${Object.keys(lv).length} skills. ` : "") + `Imported: ${Object.values(m).filter(v => v === 2).length} quests completed, ${Object.values(m).filter(v => v === 1).length} started.`;
   $("importText").value = "";
   $("importBox").open = false;
   renderQuestList();
