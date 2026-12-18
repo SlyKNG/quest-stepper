@@ -57,6 +57,21 @@
   #list li { white-space:pre-line; margin:6px 0; cursor:pointer; color:var(--dim); }
   #list li.done { text-decoration:line-through; opacity:.55; }
   #list li.cur { color:var(--text); font-weight:600; }
+  select { font:inherit; color:var(--text); background:var(--bg); border:1px solid var(--line); border-radius:6px; padding:3px; }
+  .tabs { display:grid; grid-template-columns:1fr 1fr; gap:6px; margin-bottom:8px; }
+  .tabs button.on { border-color:var(--gold); color:var(--gold); }
+  .row { display:flex; gap:6px; margin:6px 0; }
+  .row input[type=text] { flex:1; }
+  .filters select { flex:1; min-width:0; }
+  .small { font-size:12px; color:var(--dim); }
+  .qrow { display:flex; align-items:flex-start; gap:8px; padding:7px 2px; border-top:1px solid var(--line); }
+  .qrow input { margin-top:3px; }
+  .qrow .nm { cursor:pointer; }
+  .qrow .nm:hover { color:var(--gold); }
+  .qrow .meta { font-size:11px; color:var(--dim); }
+  .qrow.done .nm { text-decoration:line-through; opacity:.6; }
+  .qrow .ord { font-size:11px; color:var(--dim); min-width:24px; text-align:right; margin-top:2px; }
+  .tag { font-size:10px; border:1px solid var(--gold); color:var(--gold); border-radius:4px; padding:0 4px; margin-left:4px; }
   label.opt { display:flex; gap:8px; align-items:center; margin:6px 0; }
   a { color:var(--gold); }
   #status { padding:0 10px; color:var(--dim); font-size:12px; min-height:1em; }
@@ -71,13 +86,33 @@
 </header>
 
 <main id="home">
+  <div class="tabs"><button id="tabRecent" class="on">Recent</button><button id="tabList">Quest list</button></div>
+  <section id="paneList" hidden>
+    <div class="row"><input type="text" id="rsn" placeholder="Your RuneScape name" autocomplete="off" spellcheck="false"><button id="syncBtn">Sync</button></div>
+    <div id="syncMsg" class="small"></div>
+    <div id="qpLine" class="small"></div>
+    <div class="row filters">
+      <select id="fView"><option value="next">Next in optimal order</option><option value="all">All quests A–Z</option></select>
+      <select id="fMem"><option value="">F2P + members</option><option value="f2p">Free-to-play</option><option value="mem">Members</option></select>
+      <select id="fDiff"><option value="">Any difficulty</option><option>Novice</option><option>Intermediate</option><option>Experienced</option><option>Master</option><option>Grandmaster</option><option>Special</option></select>
+    </div>
+    <div class="row"><input type="text" id="fText" placeholder="Filter by name…" autocomplete="off" spellcheck="false"></div>
+    <label class="opt small"><input type="checkbox" id="fHide" checked> Hide completed quests</label>
+    <div id="qlist"></div>
+  </section>
+  <section id="paneRecent">
   <h2>Recent quests</h2>
   <div class="recent" id="recent"><span style="color:var(--dim)">Search for a quest to start.</span></div>
   <details><summary>Settings</summary>
     <label class="opt"><input type="checkbox" id="optAuto"> Auto-advance when you talk to the next NPC</label>
     <label class="opt"><input type="checkbox" id="optEnd"> Auto-advance when a "talk to" step's conversation ends</label>
+    <label class="opt"><input type="checkbox" id="optChat"> Auto-advance from game messages in your chatbox</label>
+    <label class="opt"><input type="checkbox" id="optKey"> Alt+1 moves to the next step</label>
+    <label class="opt">Show current step on the game screen:
+      <select id="optOv"><option value="off">Off</option><option value="top-left">Top left</option><option value="top-center">Top centre</option><option value="top-right">Top right</option><option value="bottom-center">Bottom centre</option></select></label>
     <label class="opt"><input type="checkbox" id="optHi"> Outline the suggested chat option in-game (beta)</label>
   </details>
+  </section>
 </main>
 
 <main id="quest" hidden>
@@ -105,7 +140,7 @@ const store = {
   get(k, d) { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch { return d; } },
   set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} }
 };
-const settings = Object.assign({ auto: true, endAdvance: true, highlight: true }, store.get("settings", {}));
+const settings = Object.assign({ auto: true, endAdvance: true, highlight: true, hotkey: true, overlay: "top-center", chatAdvance: true }, store.get("settings", {}));
 let Q = null; // { title, wikiPage, steps:[{section,text,links}], prep:[{label,text}], i }
 
 // =====================================================================
@@ -316,6 +351,7 @@ function go(i) {
   [...$("list").children].forEach((li, k) => { li.className = k < Q.i ? "done" : k === Q.i ? "cur" : ""; });
   if (changed || !SR.stepInit) { SR.prevKey = ""; SR.seqPtr = 0; SR.stepInit = true; SR.talked = false; SR.gone = 0; }
   showLocation(s);
+  drawStepOverlay();
 }
 
 // =====================================================================
@@ -375,7 +411,7 @@ async function showLocation(step) {
 // =====================================================================
 const SR = { gone: 0, talked: false, talkedName: "", globals: [], on: false, reader: null, capture: null, timer: null, lastTitle: "", prevKey: "", candKey: "", candCount: 0, seqPtr: 0, stepInit: false, showing: false };
 
-const VERSION = "v3.3";
+const VERSION = "v4.1";
 function setSR(on, text) {
   SR.on = on;
   text = VERSION + " · " + text;
@@ -556,6 +592,94 @@ async function readNewBox(img, box) {
   NB.busy = false;
 }
 
+// ---------------------------------------------------------------------
+// Alt+1 hotkey and on-screen step text
+// ---------------------------------------------------------------------
+const mix = (r, g, b) => (b << 0) + (g << 8) + (r << 16) + (255 << 24);
+function setupHotkey() {
+  try {
+    alt1.events = alt1.events || {};
+    alt1.events.alt1pressed = alt1.events.alt1pressed || [];
+    alt1.events.alt1pressed.push(() => {
+      if (Q && settings.hotkey && Q.i < Q.steps.length - 1) { go(Q.i + 1); status("Alt+1: next step", 2000); }
+    });
+  } catch {}
+}
+function wrapText(t, n) {
+  const out = []; let line = "";
+  for (const w of t.split(" ")) {
+    if ((line + " " + w).trim().length > n && line) { out.push(line); line = w; } else line = (line + " " + w).trim();
+  }
+  if (line) out.push(line);
+  return out;
+}
+function drawStepOverlay() {
+  if (typeof alt1 === "undefined" || !alt1 || !alt1.permissionOverlay) return;
+  const call = (f, ...a) => { try { if (typeof alt1[f] === "function") alt1[f](...a); } catch {} };
+  call("overLaySetGroup", "qs-step");
+  call("overLayFreezeGroup", "qs-step");
+  call("overLayClearGroup", "qs-step");
+  if (Q && settings.overlay !== "off" && alt1.rsLinked) {
+    let lines = wrapText(Q.steps[Q.i].text.split("\n")[0], 55);
+    if (lines.length > 3) { lines = lines.slice(0, 3); lines[2] += " …"; }
+    const W = alt1.rsWidth || 1280, H = alt1.rsHeight || 720, pos = settings.overlay;
+    const centered = pos.endsWith("center");
+    const x = pos.endsWith("left") ? 15 : pos.endsWith("right") ? W - 400 : Math.round(W / 2);
+    const y0 = pos.startsWith("top") ? 60 : H - 200 - 18 * lines.length;
+    const draw = (text, col, size, y) => {
+      try {
+        if (typeof alt1.overLayTextEx === "function") alt1.overLayTextEx(text, col, size, x, y, 3000, "", centered, true);
+        else alt1.overLayText(text, col, size, x, y, 3000);
+      } catch {}
+    };
+    draw(`Step ${Q.i + 1}/${Q.steps.length} · ${Q.title}`, mix(216, 180, 90), 12, y0);
+    lines.forEach((l, k) => draw(l, mix(240, 235, 220), 14, y0 + 18 * (k + 1)));
+  }
+  call("overLayContinueGroup", "qs-step");
+}
+
+// ---------------------------------------------------------------------
+// Chatbox: advance when a game message matches the current step
+// ---------------------------------------------------------------------
+const CR = { reader: null, n: 0, primed: false, cooldown: 0, state: "off", last: "" };
+function chatTick(img) {
+  if (!CR.reader || !settings.chatAdvance) return;
+  CR.n++;
+  try {
+    if (!CR.reader.pos) {
+      if (CR.n % 10 !== 1) return;                 // looking for the chatbox is slow; don't do it every scan
+      CR.reader.find(img);
+      if (!CR.reader.pos) { CR.state = "not found"; return; }
+    }
+    if (CR.n % 2) return;
+    const lines = CR.reader.read(img);
+    if (lines == null) { CR.state = "can't read"; return; }
+    CR.state = "reading";
+    if (!CR.primed) { CR.primed = true; return; }   // ignore what was already in chat when we started
+    for (const l of lines) onChatLine(String(l.text || ""));
+  } catch (e) { D.err = "chat: " + e.message; CR.reader.pos = null; }
+}
+function onChatLine(text) {
+  const t = text.replace(/^\[?\d{1,2}:\d{2}(:\d{2})?\]?\s*/, "").trim();
+  if (!t || /news:|music track|logged (in|out)|has received|has achieved/i.test(t)) return;
+  const ci = t.indexOf(":");
+  if (ci > 0 && ci <= 13) return;                 // "Name: message" = a player talking
+  CR.last = t;
+  if (!Q) return;
+  if (/quest complete|complete(d)? (a |the )?quest/i.test(t)) {
+    go(Q.steps.length - 1); markQuestDone(Q.title); status("🎉 Quest complete! Marked as completed in your quest list.", 8000); return;
+  }
+  if (Date.now() < CR.cooldown || Q.i >= Q.steps.length - 1) return;
+  const step = Q.steps[Q.i], sw = new Set(words(step.text));
+  let score = words(t).filter(w => sw.has(w)).length;
+  if ((step.links || []).some(l => l.length >= 4 && (" " + norm(t) + " ").includes(" " + norm(l) + " "))) score += 2;
+  if (score >= 3) {
+    go(Q.i + 1);
+    CR.cooldown = Date.now() + 4000;
+    status(`Chat: "${t}" → moved to step ${Q.i + 1}. Press Back if that was too early.`, 8000);
+  }
+}
+
 async function initScreenReading() {
   // Alt1 exposes a global "alt1" object; it isn't always on window, and can appear a moment after load.
   const hasAlt1 = () => typeof alt1 !== "undefined" && alt1 !== null;
@@ -567,6 +691,8 @@ async function initScreenReading() {
       : "Screen reading: off (Alt1 not detected)");
   }
   try { alt1.identifyAppUrl("./appconfig.json"); } catch {}
+  setupHotkey();
+  setInterval(drawStepOverlay, 2000);
   if (!alt1.permissionPixel) return setSR(false, "Screen reading: off (Alt1 hasn't given this app the 'view screen' permission. Remove and re-add the app.)");
   try {
     setSR(false, "Screen reading: loading (first time can take ~10 seconds)…");
@@ -583,6 +709,11 @@ async function initScreenReading() {
       const Reader = findIn(dlg, c => typeof c === "function" && c.prototype && typeof c.prototype.read === "function");
       if (Reader) SR.reader = new Reader();
     } catch (e) { SR.globals.push("old reader failed: " + e.message); }
+    try {
+      const cb = await loadGlobal("@alt1/chatbox");
+      const CBR = findIn(cb, c => typeof c === "function" && c.prototype && typeof c.prototype.read === "function" && typeof c.prototype.find === "function");
+      if (CBR) CR.reader = new CBR();
+    } catch (e) { SR.globals.push("chat reader failed: " + e.message); }
     if (!NB.ocr && !SR.reader) throw new Error("no reader could be loaded");
     setSR(true, "Screen reading: on");
     SR.timer = setInterval(tick, 600);
@@ -594,7 +725,7 @@ async function initScreenReading() {
 const D = { scans: 0, found: 0, reads: 0, err: "", last: "" };
 function srLive(msg) {
   D.last = msg;
-  setSR(true, `Screen reading: on · ${msg} · scans ${D.scans}, box seen ${D.found}, read ${D.reads}` + (D.err ? ` · last error: ${D.err}` : ""));
+  setSR(true, `Screen reading: on · ${msg} · scans ${D.scans}, box seen ${D.found}, read ${D.reads} · chat: ${CR.reader ? (settings.chatAdvance ? CR.state : "off") : "unavailable"}` + (D.err ? ` · last error: ${D.err}` : ""));
 }
 function tick() {
   if (!Q) return srLive("open a quest to start scanning");
@@ -603,6 +734,7 @@ function tick() {
   try { img = SR.capture(); } catch (e) { D.err = "capture: " + e.message; return srLive("couldn't capture the screen"); }
   if (!img) { D.err = "capture returned nothing"; return srLive("couldn't capture the screen"); }
   D.scans++;
+  chatTick(img);
 
   // 1) Current tan dialogue box
   if (NB.ocr) {
@@ -745,6 +877,7 @@ function renderDialog(title, lines, opts, sug) {
 function outline(o) {
   try {
     if (!alt1.permissionOverlay) return;
+    try { alt1.overLaySetGroup("qs-hint"); } catch {}
     const w = o.width ?? o.w, h = o.height ?? o.h ?? 20;
     const x = o.exact ? o.x : Number.isFinite(o.buttonx) ? o.buttonx : o.x, y = o.exact ? o.y : o.y - 5;
     if (![x, y, w, h].every(Number.isFinite)) return;
@@ -752,6 +885,178 @@ function outline(o) {
     alt1.overLayRect(gold, x, y, o.exact ? w : w + (o.x - x), h, 700, 2);
   } catch {}
 }
+
+// =====================================================================
+// Quest list: all quests, optimal order, and what you've completed
+// =====================================================================
+const QL = { quests: null, order: null, synced: store.get("synced", {}), manual: store.get("manualDone", {}) };
+const DAY = 24 * 3600 * 1000;
+
+function cellText(td) { return td ? tidy(toText(td)) : ""; }
+async function loadQuestTable() {
+  const c = store.get("questTable", null);
+  if (c && Date.now() - c.t < DAY && c.v === 1) return c.list;
+  const page = await parsePage("List of quests/Full");
+  if (!page) throw new Error("couldn't load the wiki's quest list");
+  const doc = new DOMParser().parseFromString(page.html, "text/html");
+  const list = [];
+  for (const table of doc.querySelectorAll("table")) {
+    const head = [...(table.querySelector("tr")?.children || [])].map(th => tidy(th.textContent).toLowerCase());
+    const ix = name => head.findIndex(h => h.startsWith(name));
+    if (ix("name") < 0 || ix("difficulty") < 0) continue;
+    for (const tr of table.querySelectorAll("tr")) {
+      const td = tr.querySelectorAll("td");
+      if (td.length < head.length - 1) continue;
+      const a = td[ix("name")]?.querySelector("a[title]");
+      const title = a ? a.getAttribute("title") : cellText(td[ix("name")]);
+      if (!title) continue;
+      const memImg = td[1]?.querySelector("img");
+      const memText = (memImg?.getAttribute("alt") || "") + " " + (memImg?.getAttribute("title") || "") + " " + cellText(td[1]);
+      list.push({
+        title,
+        members: /member|p2p/i.test(memText),
+        length: cellText(td[ix("length")]),
+        difficulty: cellText(td[ix("difficulty")]),
+        qp: parseInt(cellText(td[ix("qp")]), 10) || 0
+      });
+    }
+  }
+  if (!list.length) throw new Error("the wiki's quest table changed shape");
+  store.set("questTable", { t: Date.now(), v: 1, list });
+  return list;
+}
+async function loadOptimalOrder() {
+  const c = store.get("optimalOrder", null);
+  if (c && Date.now() - c.t < DAY && c.v === 1) return c.list;
+  const page = await parsePage("Optimal quest guide");
+  if (!page) throw new Error("couldn't load the optimal quest guide");
+  const doc = new DOMParser().parseFromString(page.html, "text/html");
+  const list = [];
+  for (const tr of doc.querySelectorAll("table.wikitable tr")) {
+    const td = tr.querySelector("td");
+    if (!td) continue;
+    for (const a of td.querySelectorAll("a[title]")) {
+      const t = a.getAttribute("title");
+      if (!t || /^[A-Za-z ]+:/.test(t) || /\/Quick guide$/i.test(t) || a.querySelector("img")) continue;
+      if (!list.includes(t)) list.push(t);
+      break;
+    }
+  }
+  store.set("optimalOrder", { t: Date.now(), v: 1, list });
+  return list;
+}
+
+// Completion status: 2 = completed, 1 = started, 0 = not started
+function statusOf(title) {
+  if (QL.manual[title]) return 2;
+  return QL.synced[norm(title)] || 0;
+}
+function setManual(title, done) {
+  if (done) QL.manual[title] = 1; else delete QL.manual[title];
+  store.set("manualDone", QL.manual);
+}
+function markQuestDone(title) {
+  if (!title) return;
+  setManual(title, true);
+  if (!$("paneList").hidden) renderQuestList();
+}
+
+async function syncPlayer() {
+  const rsn = $("rsn").value.trim();
+  if (!rsn) return ($("syncMsg").textContent = "Type your RuneScape display name first.");
+  settings.rsn = rsn; store.set("settings", settings);
+  $("syncMsg").textContent = "Syncing…";
+  const tries = [
+    async () => {
+      const r = await fetch("https://sync.runescape.wiki/runescape/player/" + encodeURIComponent(rsn) + "/STANDARD");
+      const j = await r.json();
+      if (j.code === "NO_USER_DATA" || j.error) throw new Error("WikiSync has no data for that name");
+      if (!j.quests) throw new Error("WikiSync gave no quest data");
+      const m = {}; for (const [k, v] of Object.entries(j.quests)) m[norm(k)] = +v || 0;
+      return { m, src: "WikiSync" };
+    },
+    async () => {
+      const r = await fetch("https://runescape.wiki/cors/m=adventurers-log/api/v1/playerQuests/" + encodeURIComponent(rsn));
+      const j = await r.json();
+      if (!j.quests || !j.quests.length) throw new Error("no quest data (is your profile private?)");
+      const m = {}; for (const q of j.quests) m[norm(q.title)] = q.status === "COMPLETED" ? 2 : q.status === "STARTED" ? 1 : 0;
+      return { m, src: "Jagex's quest log" };
+    }
+  ];
+  const errs = [];
+  for (const t of tries) {
+    try {
+      const { m, src } = await t();
+      QL.synced = m; store.set("synced", m);
+      const done = Object.values(m).filter(v => v === 2).length;
+      $("syncMsg").textContent = `Synced from ${src}: ${done} quests completed.`;
+      renderQuestList();
+      return;
+    } catch (e) { errs.push(e.message); }
+  }
+  $("syncMsg").textContent = "Couldn't sync (" + errs.join("; ") + "). You can tick off completed quests by hand below.";
+}
+
+async function renderQuestList() {
+  const box = $("qlist");
+  try {
+    if (!QL.quests) { box.textContent = "Loading the quest list from the wiki…"; QL.quests = await loadQuestTable(); }
+    if (!QL.order && $("fView").value === "next") { box.textContent = "Loading the optimal quest order…"; QL.order = await loadOptimalOrder(); }
+  } catch (e) { box.textContent = "Couldn't load: " + e.message; return; }
+
+  const byTitle = new Map(QL.quests.map(q => [q.title, q]));
+  const fMem = $("fMem").value, fDiff = $("fDiff").value, fText = norm($("fText").value), hide = $("fHide").checked;
+  const keep = q => (!fMem || (fMem === "mem") === q.members) && (!fDiff || q.difficulty === fDiff) && (!fText || norm(q.title).includes(fText));
+
+  let rows;
+  if ($("fView").value === "next") {
+    // Only real quests (the guide also has skill-training and miniquest rows)
+    rows = QL.order.filter(t => byTitle.has(t)).map((t, k) => ({ q: byTitle.get(t), ord: k + 1 }));
+  } else {
+    rows = [...QL.quests].sort((a, b) => a.title.localeCompare(b.title)).map(q => ({ q }));
+  }
+  rows = rows.filter(r => keep(r.q) && !(hide && statusOf(r.q.title) === 2));
+
+  // Totals
+  const doneQ = QL.quests.filter(q => statusOf(q.title) === 2);
+  $("qpLine").textContent = `Completed ${doneQ.length} of ${QL.quests.length} quests · ${doneQ.reduce((n, q) => n + q.qp, 0)} quest points`;
+
+  const shown = rows.slice(0, 150);
+  box.replaceChildren(...shown.map(({ q, ord }) => {
+    const st = statusOf(q.title);
+    const row = el("div", "qrow" + (st === 2 ? " done" : ""));
+    if (ord) row.append(el("div", "ord", ord + "."));
+    const cb = el("input"); cb.type = "checkbox"; cb.checked = st === 2; cb.title = "Completed";
+    cb.onchange = () => { setManual(q.title, cb.checked); renderQuestList(); };
+    const info = el("div");
+    const nm = el("div", "nm", q.title);
+    if (st === 1) nm.append(el("span", "tag", "started"));
+    nm.onclick = () => loadQuest(q.title);
+    info.append(nm);
+    const meta = [q.members ? "Members" : (q.extra ? "" : "F2P"), q.length, q.difficulty, q.qp ? q.qp + " QP" : ""].filter(Boolean).join(" · ");
+    if (meta) info.append(el("div", "meta", meta));
+    row.append(cb, info);
+    return row;
+  }));
+  if (!rows.length) box.textContent = "Nothing matches these filters.";
+  else if (rows.length > shown.length) box.append(el("div", "small", `Showing ${shown.length} of ${rows.length}. Use the filters to narrow it down.`));
+}
+
+function showTab(which) {
+  $("paneRecent").hidden = which !== "recent";
+  $("paneList").hidden = which !== "list";
+  $("tabRecent").className = which === "recent" ? "on" : "";
+  $("tabList").className = which === "list" ? "on" : "";
+  store.set("tab", which);
+  if (which === "list") renderQuestList();
+}
+$("tabRecent").onclick = () => showTab("recent");
+$("tabList").onclick = () => showTab("list");
+$("syncBtn").onclick = syncPlayer;
+$("rsn").value = settings.rsn || "";
+$("rsn").addEventListener("keydown", e => { if (e.key === "Enter") syncPlayer(); });
+for (const id of ["fView", "fMem", "fDiff", "fHide"]) $(id).onchange = renderQuestList;
+let fTimer; $("fText").oninput = () => { clearTimeout(fTimer); fTimer = setTimeout(renderQuestList, 200); };
 
 // =====================================================================
 // Search
@@ -781,9 +1086,12 @@ $("search").addEventListener("keydown", e => {
 // =====================================================================
 // Controls & settings
 // =====================================================================
-$("next").onclick = () => go(Q.i + 1);
+$("next").onclick = () => {
+  if (Q.i === Q.steps.length - 1) { markQuestDone(Q.title); status("✓ " + Q.title + " marked as completed in your quest list", 5000); return; }
+  go(Q.i + 1);
+};
 $("prev").onclick = () => go(Q.i - 1);
-$("close").onclick = () => { Q = null; $("dlg").hidden = true; show("home"); renderHome(); };
+$("close").onclick = () => { Q = null; setTimeout(drawStepOverlay, 0); $("dlg").hidden = true; show("home"); renderHome(); if (!$("paneList").hidden) renderQuestList(); };
 $("lightbox").onclick = () => { $("lightbox").hidden = true; };
 $("reset").onclick = e => { e.preventDefault(); go(0); };
 document.addEventListener("keydown", e => {
@@ -796,6 +1104,12 @@ $("optAuto").checked = settings.auto;
 $("optHi").checked = settings.highlight;
 $("optEnd").checked = settings.endAdvance;
 $("optEnd").onchange = e => { settings.endAdvance = e.target.checked; store.set("settings", settings); };
+$("optChat").checked = settings.chatAdvance;
+$("optChat").onchange = e => { settings.chatAdvance = e.target.checked; store.set("settings", settings); };
+$("optKey").checked = settings.hotkey;
+$("optKey").onchange = e => { settings.hotkey = e.target.checked; store.set("settings", settings); };
+$("optOv").value = settings.overlay;
+$("optOv").onchange = e => { settings.overlay = e.target.value; store.set("settings", settings); drawStepOverlay(); };
 $("optAuto").onchange = e => { settings.auto = e.target.checked; store.set("settings", settings); };
 $("optHi").onchange = e => { settings.highlight = e.target.checked; store.set("settings", settings); };
 
@@ -804,9 +1118,10 @@ $("sr").onclick = () => {
   const a = typeof alt1 !== "undefined" && alt1 !== null;
   let extra = "";
   try { if (a) extra = ` · rsLinked=${alt1.rsLinked} · pixel=${alt1.permissionPixel} · overlay=${alt1.permissionOverlay} · version=${alt1.version}`; } catch {}
-  status(`libs: ${SR.globals.join(" | ") || "none"} · alt1 object: ${a ? "found" : "missing"} · window.alt1: ${"alt1" in window}${extra} · ${navigator.userAgent}`);
+  status(`last chat: ${CR.last || "none"} · libs: ${SR.globals.join(" | ") || "none"} · alt1 object: ${a ? "found" : "missing"} · window.alt1: ${"alt1" in window}${extra} · ${navigator.userAgent}`);
 };
 renderHome();
+showTab(store.get("tab", "recent"));
 initScreenReading();
 </script>
 </body>

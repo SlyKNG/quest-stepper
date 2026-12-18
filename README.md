@@ -16,6 +16,16 @@ Search for a quest and Quest Stepper pulls the steps from the RuneScape Wiki, us
   - **Chat option hints:** when dialogue options appear, it marks which one to pick. It follows the wiki's chat sequences (like "Chat 2•1•✓") where the guide has them, and otherwise picks the option that best matches the step.
   - **In-game outline (beta):** draws a gold box around the suggested option. You can turn this off in Settings.
 
+- **Alt+1 hotkey:** press Alt+1 (Alt1's hotkey) while you're in the game to move to the next step.
+- **Step on the game screen:** the current step is drawn over the game (top centre by default; change it or turn it off in Settings).
+- **Chatbox reading:** when a game message in your chatbox matches the current step (for example, "You put the flour in the empty pot."), the guide moves on. A "quest complete" message jumps to the end. Player chat, news and music-track messages are ignored.
+
+- **Quest list** (the "Quest list" tab on the home screen):
+  - Every quest from the wiki, filterable by name, members/free-to-play and difficulty.
+  - **Next in optimal order** shows the quests you haven't done yet, in the wiki's Optimal Quest Guide order.
+  - **Sync:** type your display name and press Sync. It reads your quest progress the same way the wiki's quest list does (WikiSync, then Jagex's quest log). If that isn't available, tick off finished quests by hand.
+  - Quests you finish in Quest Stepper are ticked off automatically.
+
 Quest Stepper only **reads** the screen. It never clicks, types or moves your character.
 
 ## Hosting
@@ -48,7 +58,8 @@ If `appconfig.json` changes (for example, new permissions), remove the app from 
 
 - **"couldn't load the reader"**: the reading code (Alt1's libraries and Tesseract OCR) is loaded from public CDNs (jsDelivr, with unpkg as a backup for Alt1's libraries). The first load can take about 10 seconds. Tap the status line to see which libraries loaded. If both are blocked or down, the app still works without screen reading.
 - **The dialogue isn't detected**: try the default interface layout and a UI scale of 100%, and make sure the dialogue box is fully visible.
-- **It jumps to the wrong step**: turn off auto-advance in Settings, on the home screen.
+- **It jumps to the wrong step**: press Back. If it keeps happening, turn off the matching auto-advance option in Settings (on the home screen). The status line shows what triggered each move.
+- **"chat: not found"** in the status line: the chatbox reader couldn't find your chatbox. Make sure the chatbox is visible and not hidden behind other interfaces.
 - **The gold outline is in the wrong place**: turn off the in-game outline in Settings. The hint still shows in the app.
 
 ## Limits
