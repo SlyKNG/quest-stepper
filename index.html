@@ -316,7 +316,7 @@ async function showLocation(step) {
 // =====================================================================
 const SR = { gone: 0, talked: false, talkedName: "", globals: [], on: false, reader: null, capture: null, timer: null, lastTitle: "", prevKey: "", candKey: "", candCount: 0, seqPtr: 0, stepInit: false, showing: false };
 
-const VERSION = "v3.0";
+const VERSION = "v3.1";
 function setSR(on, text) {
   SR.on = on;
   text = VERSION + " · " + text;
@@ -437,31 +437,60 @@ async function ocr(canvas, psm) {
   const r = await NB.ocr.recognize(canvas);
   return r.data;
 }
+const lumAt = (id, k) => 0.299 * id.data[k * 4] + 0.587 * id.data[k * 4 + 1] + 0.114 * id.data[k * 4 + 2];
+// Option menus: each option is a dark bar with light text. Find the bars.
+function findOptionBars(img, box) {
+  const area = img.toData(box.x, box.y, box.w, box.h), W = area.width;
+  const xa = Math.round(box.w * 0.3), xb = Math.round(box.w * 0.7);
+  const bars = []; let st = -1;
+  for (let y = 40; y < box.h - 4; y++) {
+    let dark = 0;
+    for (let x = xa; x < xb; x++) if (lumAt(area, y * W + x) < 70) dark++;
+    const isBar = dark / (xb - xa) > 0.3;
+    if (isBar && st < 0) st = y;
+    if (!isBar && st >= 0) { if (y - st >= 10) bars.push([st, y - 1]); st = -1; }
+  }
+  return bars.map(([y0, y1]) => {
+    const m = Math.round((y0 + y1) / 2) * W;
+    const dk = x => lumAt(area, m + x) < 70;
+    let x0 = 10; while (x0 < box.w / 2 && !(dk(x0) && dk(x0 + 1) && dk(x0 + 2))) x0++;
+    let x1 = box.w - 10; while (x1 > box.w / 2 && !(dk(x1) && dk(x1 - 1) && dk(x1 - 2))) x1--;
+    return { x: box.x + x0, y: box.y + y0, w: x1 - x0 + 1, h: y1 - y0 + 1 };
+  });
+}
 async function readNewBox(img, box) {
   const S = 3;
   const tr = { x: box.x + Math.round(box.w / 2) - 150, y: box.y + 5, w: 300, h: 30 };
-  const br = box.cont
-    ? { x: box.x + 140, y: box.y + 40, w: box.w - 148, h: box.h - 70 }
-    : { x: box.x + 10, y: box.y + 40, w: box.w - 20, h: box.h - 48 };
-  const tId = img.toData(tr.x, tr.y, tr.w, tr.h), bId = img.toData(br.x, br.y, br.w, br.h);
-  const key = box.x + "," + box.y + "," + box.h + "," + box.cont + ":" + quickKey(tId) + ":" + quickKey(bId);
-  if (key === NB.key) return;            // nothing changed on screen
-  if (NB.busy) return;
+  const tId = img.toData(tr.x, tr.y, tr.w, tr.h);
+  let parts = [], key = box.x + "," + box.y + "," + box.h + "," + box.cont + ":" + quickKey(tId);
+  if (box.cont) {
+    const br = { x: box.x + 140, y: box.y + 40, w: box.w - 148, h: box.h - 70 };
+    const id = img.toData(br.x, br.y, br.w, br.h);
+    parts.push({ id, r: br }); key += ":" + quickKey(id);
+  } else {
+    for (const bar of findOptionBars(img, box)) {
+      const r = { x: bar.x + 14, y: bar.y, w: bar.w - 28, h: bar.h };   // skip the arrow ends
+      if (r.w < 20) continue;
+      const id = img.toData(r.x, r.y, r.w, r.h);
+      parts.push({ id, r, bar }); key += ":" + quickKey(id);
+    }
+  }
+  if (key === NB.key || NB.busy) return;   // nothing changed, or still reading
   NB.busy = true;
   try {
-    const t = await ocr(prepCanvas(tId, S), 7);
-    const b = await ocr(prepCanvas(bId, S), 6);
-    const title = tidy(t.text).replace(/^[^A-Za-z]+|[^A-Za-z]+$/g, "");
-    const lines = (b.lines || []).map(l => ({ text: tidy(l.text), bb: l.bbox })).filter(l => /[A-Za-z]{2}/.test(l.text));
-    const textLines = lines.length ? lines.map(l => l.text) : tidy(b.text).split("\n");
+    let title = tidy((await ocr(prepCanvas(tId, S), 7)).text).replace(/^[^A-Za-z]+|[^A-Za-z]+$/g, "");
+    if (/select an option/i.test(title)) title = "";          // menu header, not an NPC
     const res = { title, text: null, opts: null };
-    if (box.cont) res.text = textLines;
-    else res.opts = lines.map(l => ({
-      text: l.text.replace(/^[^A-Za-z]+/, ""),
-      exact: true,
-      x: br.x + Math.round(l.bb.x0 / S) - 6, y: br.y + Math.round(l.bb.y0 / S) - 3,
-      width: Math.round((l.bb.x1 - l.bb.x0) / S) + 12, height: Math.round((l.bb.y1 - l.bb.y0) / S) + 6
-    }));
+    if (box.cont) {
+      const b = await ocr(prepCanvas(parts[0].id, S), 6);
+      res.text = tidy(b.text).split("\n").filter(l => /[A-Za-z]{2}/.test(l));
+    } else {
+      res.opts = [];
+      for (const p of parts) {
+        const t = tidy((await ocr(prepCanvas(p.id, S), 7)).text).replace(/^[^A-Za-z]+/, "");
+        if (/[A-Za-z]{2}/.test(t)) res.opts.push({ text: t, exact: true, x: p.bar.x, y: p.bar.y, width: p.bar.w, height: p.bar.h });
+      }
+    }
     NB.key = key; NB.result = res; D.reads++;
     if (NB.box) handleDialog(res);
   } catch (e) { D.err = "ocr: " + e.message; }
