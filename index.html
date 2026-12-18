@@ -308,9 +308,11 @@ function extract(html) {
   const wants = st => /\b(picture|image|pictured|screenshot|shown below|shown above|see map)\b/i.test(st.text);
   out.forEach((st, k) => {
     if (!wants(st) || (st.imgs && st.imgs.length)) return;
-    for (const n of [out[k + 1], out[k - 1]]) {
-      if (n && n.imgs && n.imgs.length && !wants(n)) { st.imgs = n.imgs; n.imgs = []; break; }
-    }
+    // nearest step in the same section that has a picture it didn't ask for
+    const near = out.map((n, j) => ({ n, d: Math.abs(j - k) }))
+      .filter(({ n }) => n !== st && n.section === st.section && n.imgs && n.imgs.length && !wants(n))
+      .sort((a, b) => a.d - b.d)[0];
+    if (near) { st.imgs = near.n.imgs; near.n.imgs = []; }
   });
   return { prep, steps: out };
 }
@@ -540,7 +542,7 @@ async function showLocation(step) {
 // =====================================================================
 const SR = { menus: 0, lastKind: "", gone: 0, talked: false, talkedName: "", globals: [], on: false, reader: null, capture: null, timer: null, lastTitle: "", prevKey: "", candKey: "", candCount: 0, seqPtr: 0, stepInit: false, showing: false };
 
-const VERSION = "v5.5";
+const VERSION = "v5.6";
 function setSR(on, text) {
   SR.on = on;
   text = VERSION + " · " + text;
