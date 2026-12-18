@@ -58,6 +58,8 @@
   .req.ok { color:var(--green); }
   .req.no { color:#e07a6a; }
   .req.part { color:var(--gold); }
+  .req.chk { display:block; cursor:pointer; margin:3px 0; }
+  .req.chk.got { color:var(--dim); text-decoration:line-through; }
   #list { padding-left:22px; margin:8px 0; }
   #list li { white-space:pre-line; margin:6px 0; cursor:pointer; color:var(--dim); }
   #list li.done { text-decoration:line-through; opacity:.55; }
@@ -258,8 +260,11 @@ function extract(html) {
     if (!th || !td) continue;
     const label = tidy(th.textContent), text = tidy(toText(td));
     if (!text) continue;
-    const items = /requirement/i.test(label) ? reqItems(td) : null;
-    prep.push(items && items.length ? { label, text, items } : { label, text });
+    const kind = /requirement/i.test(label) ? "req" : /item|recommended/i.test(label) ? "items" : "";
+    const items = kind ? reqItems(td) : null;
+    const clean = text.replace(/Due to recent updates to the tool belt[\s\S]*?new information\.?\s*/i, "").trim();
+    if (!clean && !(items && items.length)) continue;
+    prep.push(items && items.length ? { label, text: clean, items, kind } : { label, text: clean });
   }
 
   let heading = "", pending = [], lastStep = null, lastPara = null;
@@ -374,6 +379,20 @@ function openLightbox(im) {
 }
 
 const SKILLS = "attack strength defence ranged prayer magic constitution summoning crafting mining smithing fishing cooking firemaking woodcutting runecrafting dungeoneering fletching agility herblore thieving slayer farming construction hunter divination invention archaeology necromancy".split(" ");
+let qkeyIndex = null, qkeySrc = null;
+function questTitleFor(it) {
+  if (!QL.quests) return "";
+  if (qkeySrc !== QL.quests) {
+    qkeySrc = QL.quests; qkeyIndex = new Map();
+    for (const q of QL.quests) {
+      qkeyIndex.set(qkey(q.title), q.title);
+      qkeyIndex.set(qkey(q.title.replace(/\s*\((mini)?quest\)$/i, "")), q.title);   // "Bar Crawl (miniquest)" -> "Bar Crawl"
+    }
+  }
+  const cands = [it.link, it.text.replace(/(\.\.\.|…)\s*$/, ""), it.text.split(/\s[-–(]/)[0]];
+  for (const c of cands) if (c && qkeyIndex.has(qkey(c))) return qkeyIndex.get(qkey(c));
+  return "";
+}
 function checkReq(it) {
   // Skill, e.g. "75 Agility" or "75 Agility [B]"
   const sk = /^(\d+)\s+([A-Za-z]+)/.exec(it.text);
@@ -382,9 +401,10 @@ function checkReq(it) {
     if (lv == null) return { mark: "", note: "" };
     return lv >= +sk[1] ? { mark: "ok", note: ` (you: ${lv})` } : { mark: "no", note: ` (you: ${lv})` };
   }
-  // Quest
-  if (it.link && QL.quests && (QL.quests.some(q => q.title === it.link) || /miniquest/i.test(it.text))) {
-    const st = statusOf(it.link);
+  // Quest: match the link, or the line's own text, against the quest list
+  const title = questTitleFor(it);
+  if (title) {
+    const st = statusOf(title);
     return st === 2 ? { mark: "ok", note: "" } : st === 1 ? { mark: "part", note: " (started)" } : { mark: "no", note: "" };
   }
   return { mark: "", note: "" };
@@ -395,6 +415,27 @@ function renderPrep() {
     const d = el("div", "prep-item");
     d.append(el("b", "", p.label));
     if (!p.items) { d.append(document.createTextNode(p.text)); return d; }
+    if (p.kind === "items") {
+      // Checklist: tick items off as you gather them (saved per quest)
+      const key = "items:" + Q.title + ":" + p.label;
+      const got = new Set(store.get(key, []));
+      const count = el("div", "small");
+      const upd = () => { count.textContent = `${p.items.filter(it => got.has(it.text)).length} of ${p.items.length} ticked`; };
+      d.append(count);
+      for (const it of p.items) {
+        const row = el("label", "req chk" + (got.has(it.text) ? " got" : ""));
+        row.style.paddingLeft = (it.depth * 14) + "px";
+        const cb = el("input"); cb.type = "checkbox"; cb.checked = got.has(it.text);
+        cb.onchange = () => {
+          cb.checked ? got.add(it.text) : got.delete(it.text);
+          store.set(key, [...got]); row.classList.toggle("got", cb.checked); upd();
+        };
+        row.append(cb, document.createTextNode(" " + it.text));
+        d.append(row);
+      }
+      upd();
+      return d;
+    }
     let missing = 0;
     for (const it of p.items) {
       const r = checkReq(it);
@@ -487,7 +528,7 @@ async function showLocation(step) {
 // =====================================================================
 const SR = { menus: 0, lastKind: "", gone: 0, talked: false, talkedName: "", globals: [], on: false, reader: null, capture: null, timer: null, lastTitle: "", prevKey: "", candKey: "", candCount: 0, seqPtr: 0, stepInit: false, showing: false };
 
-const VERSION = "v5.2";
+const VERSION = "v5.4";
 function setSR(on, text) {
   SR.on = on;
   text = VERSION + " · " + text;
