@@ -53,6 +53,12 @@
   summary { cursor:pointer; color:var(--dim); }
   .prep-item { white-space:pre-line; margin:8px 0; }
   .prep-item b { color:var(--gold); display:block; font-size:12px; }
+  .prep-map { margin-top:7px; }
+  .prep-map button { font-size:12px; padding:5px 9px; }
+  .prep-map-panel { margin-top:7px; padding:8px; border:1px solid var(--line); border-radius:7px; background:var(--bg); }
+  .prep-map-panel img { display:block; width:100%; max-height:260px; object-fit:contain; border-radius:4px; cursor:zoom-in; }
+  .prep-map-panel .small { margin-top:5px; }
+
   .req { white-space:normal; }
   .req .mk { display:inline-block; width:14px; text-align:center; }
   .req.ok { color:var(--green); }
@@ -538,6 +544,96 @@ function checkReq(it) {
   }
   return { mark: "", note: "" };
 }
+const prepMapCache = new Map();
+function mapImageFromPage(pageHtml) {
+  const doc = new DOMParser().parseFromString(pageHtml, "text/html");
+  const selectors = [
+    ".mw-kartographer-map img",
+    ".mw-kartographer-maplink img",
+    "img[alt*='map' i]",
+    "img[title*='map' i]"
+  ];
+  const candidates = [];
+  for (const selector of selectors) {
+    for (const im of doc.querySelectorAll(selector)) {
+      const raw = im.getAttribute("src") || im.getAttribute("data-src") || "";
+      if (!raw || raw.startsWith("data:")) continue;
+      const src = absUrl(raw);
+      const w = +(im.getAttribute("width") || 0);
+      const h = +(im.getAttribute("height") || 0);
+      if ((w && w < 180) || (h && h < 120) || /\.svg(?:$|\?)/i.test(src)) continue;
+      const thumb = /\/images\/thumb\/(.+?)\/\d+px-[^/?]+/.exec(src);
+      const full = thumb ? "https://runescape.wiki/images/" + thumb[1] : src;
+      if (!candidates.some(x => x.full === full)) candidates.push({ src, full });
+    }
+    if (candidates.length) break;
+  }
+  return candidates[0] || null;
+}
+async function loadPrepMap(key) {
+  if (prepMapCache.has(key)) return prepMapCache.get(key);
+  const pages = key === "desert-goebie-camp"
+    ? ["Desert goebie camp", "World map"]
+    : [key, "World map"];
+  let result = null;
+  for (const pageName of pages) {
+    try {
+      const page = await parsePage(pageName);
+      if (!page) continue;
+      const image = mapImageFromPage(page.html);
+      if (image) { result = { ...image, title: page.title }; break; }
+    } catch {}
+  }
+  prepMapCache.set(key, result);
+  return result;
+}
+function addPrepMap(d, p) {
+  const text = p.text || "";
+  // The current Wiki start-point template says "Show on map" for this
+  // Mazcab start point, but the rendered action is not a normal anchor.
+  // Resolve it to the current Desert Goebie Camp map page ourselves.
+  const isMazcabStart = /start point/i.test(p.label) &&
+    /mazcab|world window|menaphos/i.test(text);
+  if (!isMazcabStart) return;
+  const wrap = el("div", "prep-map");
+  const btn = el("button", "", "🗺 Show location map");
+  const panel = el("div", "prep-map-panel");
+  panel.hidden = true;
+  let loaded = false;
+  btn.onclick = async () => {
+    if (!panel.hidden) { panel.hidden = true; btn.textContent = "🗺 Show location map"; return; }
+    panel.hidden = false;
+    btn.textContent = "Loading map…";
+    if (!loaded) {
+      const map = await loadPrepMap("desert-goebie-camp");
+      panel.replaceChildren();
+      if (map) {
+        const img = el("img");
+        img.src = map.src;
+        img.alt = "Map for " + map.title;
+        img.onclick = () => openLightbox(map);
+        img.onerror = () => {
+          img.remove();
+          panel.append(el("div", "small", "The Wiki map image could not be loaded here."));
+        };
+        panel.append(img);
+        panel.append(el("div", "small", "Map source: RuneScape Wiki — " + map.title));
+      } else {
+        panel.append(el("div", "small", "The Wiki did not provide an embeddable map image for this location."));
+      }
+      const link = el("a", "", "Open Desert goebie camp map on Wiki");
+      link.href = "https://runescape.wiki/w/Desert_goebie_camp";
+      link.target = "_blank";
+      link.rel = "noopener";
+      panel.append(link);
+      loaded = true;
+    }
+    btn.textContent = "Hide location map";
+  };
+  wrap.append(btn, panel);
+  d.append(wrap);
+}
+
 function renderPrep() {
   if (!Q) return;
   $("prepBody").replaceChildren(...Q.prep.map(p => {
@@ -559,6 +655,7 @@ function renderPrep() {
       }
       d.append(actions);
     }
+    addPrepMap(d, p);
     if (!p.items) return d;
     if (p.kind === "items") {
       // Checklist: tick items off as you gather them (saved per quest)
@@ -684,7 +781,7 @@ async function showLocation(step) {
 // =====================================================================
 const SR = { menus: 0, lastKind: "", gone: 0, talked: false, talkedName: "", globals: [], on: false, reader: null, capture: null, timer: null, lastTitle: "", prevKey: "", candKey: "", candCount: 0, seqPtr: 0, stepInit: false, showing: false };
 
-const VERSION = "v5.14";
+const VERSION = "v5.15";
 function setSR(on, text) {
   SR.on = on;
   text = VERSION + " · " + text;
