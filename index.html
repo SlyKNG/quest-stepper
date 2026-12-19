@@ -549,7 +549,7 @@ async function showLocation(step) {
 // =====================================================================
 const SR = { menus: 0, lastKind: "", gone: 0, talked: false, talkedName: "", globals: [], on: false, reader: null, capture: null, timer: null, lastTitle: "", prevKey: "", candKey: "", candCount: 0, seqPtr: 0, stepInit: false, showing: false };
 
-const VERSION = "v5.8";
+const VERSION = "v5.9";
 function setSR(on, text) {
   SR.on = on;
   text = VERSION + " · " + text;
@@ -1131,16 +1131,32 @@ function parseQuestTables(html, mini) {
 }
 async function loadQuestTable() {
   const c = store.get("questTable", null);
-  if (c && c.v === 2 && Array.isArray(c.list) && Number.isFinite(c.t) && Date.now() - c.t < DAY) return c.list;
+  // v3 refreshes the old cache, which could contain zero miniquests because
+  // the previous code requested the wrong Wiki page title.
+  if (c && c.v === 3 && Array.isArray(c.list) && Number.isFinite(c.t) && Date.now() - c.t < DAY) return c.list;
+
   const page = await parsePage("List of quests/Full");
   if (!page) throw new Error("couldn't load the wiki's quest list");
   const list = parseQuestTables(page.html, false);
   if (!list.length) throw new Error("the wiki's quest table changed shape");
-  try {
-    const mp = await parsePage("Miniquests");
-    if (mp) for (const m of parseQuestTables(mp.html, true)) if (!list.some(q => q.title === m.title)) list.push(m);
-  } catch {}
-  store.set("questTable", { t: Date.now(), v: 2, list });
+
+  // The current Wiki page is "List of miniquests" (not "Miniquests").
+  // Keep the older title as a fallback in case the Wiki changes/redirects it.
+  let miniList = [];
+  for (const pageName of ["List of miniquests", "Miniquests"]) {
+    try {
+      const mp = await parsePage(pageName);
+      if (!mp) continue;
+      const parsed = parseQuestTables(mp.html, true);
+      if (parsed.length) { miniList = parsed; break; }
+    } catch {}
+  }
+  for (const m of miniList) {
+    const key = qkey(m.title);
+    if (!list.some(q => qkey(q.title) === key)) list.push(m);
+  }
+
+  store.set("questTable", { t: Date.now(), v: 3, list });
   return list;
 }
 async function loadOptimalOrder() {
@@ -1295,7 +1311,7 @@ async function syncPlayer() {
       const { m, src } = await attempt();
       QL.synced = m; store.set("synced", m);
       const done = Object.values(m).filter(v => v === 2).length;
-      $("syncMsg").textContent = `Synced from ${src}: ${done} quests completed.`;
+      $("syncMsg").textContent = `Synced from ${src}: ${done} completed records received.`;
       renderQuestList();
       return;
     } catch (e) {
@@ -1361,9 +1377,11 @@ async function renderQuestList() {
   const dQ = doneQ.filter(q => !q.mini).length, dM = doneQ.length - dQ;
   syncedLookup();
   const partial = Object.entries(partialQP).filter(([t]) => statusOf(t) !== 2).reduce((n, [, v]) => n + v, 0);
-  $("qpLine").textContent = `${VERSION} · Quests ${dQ}/${nQ} · Miniquests ${dM}/${nM} · Total ${doneQ.length}/${QL.quests.length} · ${doneQ.reduce((n, q) => n + q.qp, 0) + partial} quest points`;
   const um = unmatchedCompleted();
-  if (um.length) $("qpLine").title = "Completed but not in the wiki's quest list (usually miniquests): " + um.join(", ");
+  $("qpLine").textContent = `${VERSION} · Quests ${dQ}/${nQ} · Miniquests ${dM}/${nM} · Total ${doneQ.length}/${QL.quests.length} · ${doneQ.reduce((n, q) => n + q.qp, 0) + partial} quest points${um.length ? ` · Other ${um.length}` : ""}`;
+  $("qpLine").title = um.length
+    ? "Completed records not matched to the current quest or miniquest lists (not included in the totals): " + um.join(", ")
+    : "All completed records matched the current quest and miniquest lists.";
 
   const shown = rows;
   box.replaceChildren(...shown.map(({ q, ord }) => {
