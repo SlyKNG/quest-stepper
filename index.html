@@ -263,9 +263,21 @@ function extract(html) {
     if (/league/i.test(label) || !text) continue;
     const kind = /requirement/i.test(label) ? "req" : /item|recommended/i.test(label) ? "items" : "";
     const items = kind ? reqItems(td) : null;
+    // Preserve Wiki action links such as "Show on map" in the quest-details
+    // start point. toText() intentionally strips markup, so capture these
+    // before converting the cell to plain text.
+    const mapLinks = [...td.querySelectorAll("a[href]")].filter(a =>
+      /show on map|view map|open map|map location/i.test(tidy(a.textContent))
+    ).map(a => ({
+      text: tidy(a.textContent) || "Show on map",
+      href: a.getAttribute("href") || ""
+    })).filter(a => a.href);
     const clean = text.replace(/Due to recent updates to the tool belt[\s\S]*?new information\.?\s*/i, "").trim();
-    if (!clean && !(items && items.length)) continue;
-    prep.push(items && items.length ? { label, text: clean, items, kind } : { label, text: clean });
+    if (!clean && !(items && items.length) && !mapLinks.length) continue;
+    const entry = { label, text: clean };
+    if (items && items.length) { entry.items = items; entry.kind = kind; }
+    if (mapLinks.length) entry.mapLinks = mapLinks;
+    prep.push(entry);
   }
 
   let heading = "", pending = [], lastStep = null, lastPara = null;
@@ -531,7 +543,23 @@ function renderPrep() {
   $("prepBody").replaceChildren(...Q.prep.map(p => {
     const d = el("div", "prep-item");
     d.append(el("b", "", p.label));
-    if (!p.items) { d.append(document.createTextNode(p.text)); return d; }
+    if (p.text) d.append(document.createTextNode(p.text));
+    if (p.mapLinks && p.mapLinks.length) {
+      const actions = el("div", "map-actions");
+      for (const item of p.mapLinks) {
+        const a = el("a", "", item.text);
+        a.href = new URL(item.href, "https://runescape.wiki").href;
+        a.target = "_blank";
+        a.rel = "noopener";
+        a.style.display = "inline-block";
+        a.style.marginTop = "5px";
+        a.style.marginRight = "10px";
+        a.style.fontWeight = "600";
+        actions.append(a);
+      }
+      d.append(actions);
+    }
+    if (!p.items) return d;
     if (p.kind === "items") {
       // Checklist: tick items off as you gather them (saved per quest)
       const key = "items:" + Q.title + ":" + p.label;
@@ -656,7 +684,7 @@ async function showLocation(step) {
 // =====================================================================
 const SR = { menus: 0, lastKind: "", gone: 0, talked: false, talkedName: "", globals: [], on: false, reader: null, capture: null, timer: null, lastTitle: "", prevKey: "", candKey: "", candCount: 0, seqPtr: 0, stepInit: false, showing: false };
 
-const VERSION = "v5.13";
+const VERSION = "v5.14";
 function setSR(on, text) {
   SR.on = on;
   text = VERSION + " · " + text;
