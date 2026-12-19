@@ -254,13 +254,13 @@ function extract(html) {
   const root = doc.querySelector(".mw-parser-output") || doc.body;
   const prep = [], steps = [], paras = [];
 
+  // Quest details are preparation data, not walkthrough instructions.
   const qd = root.querySelector("table.questdetails");
   if (qd) for (const tr of qd.querySelectorAll("tr")) {
     const th = tr.querySelector("th"), td = tr.querySelector("td");
     if (!th || !td) continue;
     const label = tidy(th.textContent), text = tidy(toText(td));
-    if (/league/i.test(label)) continue;
-    if (!text) continue;
+    if (/league/i.test(label) || !text) continue;
     const kind = /requirement/i.test(label) ? "req" : /item|recommended/i.test(label) ? "items" : "";
     const items = kind ? reqItems(td) : null;
     const clean = text.replace(/Due to recent updates to the tool belt[\s\S]*?new information\.?\s*/i, "").trim();
@@ -269,46 +269,142 @@ function extract(html) {
   }
 
   let heading = "", pending = [], lastStep = null, lastPara = null;
-  const attach = (step, imgs) => { if (imgs.length) step.imgs = [...(step.imgs || []), ...imgs]; };
-  for (const el of root.children) {
-    const h = el.matches("h2,h3,h4") ? el : el.matches(".mw-heading") ? el.querySelector("h2,h3,h4") : null;
-    if (h) { heading = tidy((h.querySelector(".mw-headline") || h).textContent); pending = []; lastStep = lastPara = null; continue; }
-    if (SKIP.test(heading)) continue;
-
-    const lists = el.matches("ul,ol") ? [el] : el.matches("div") ? [...el.querySelectorAll(":scope > ul, :scope > ol")] : [];
-    // A picture on its own (thumbnail, figure, table of images): belongs to the step before it
-    if (!lists.length && !el.matches("p") && !el.matches("table.questdetails")) {
-      const imgs = heading && !PREP.test(heading) ? imgsOf(el) : [];
-      if (imgs.length) {
-        if (lastStep) attach(lastStep, imgs); else pending.push(...imgs);
-        if (lastPara) attach(lastPara, imgs);
-      }
-      continue;
-    }
-    if (el.matches("table, " + JUNK)) continue;
-
-    for (const list of lists) for (const li of list.children) {
+  const attach = (target, imgs) => {
+    if (!target || !imgs.length) return;
+    target.imgs = [...(target.imgs || []), ...imgs.filter(im => !(target.imgs || []).some(x => x.full === im.full))];
+  };
+  const addPrepList = (list, label) => {
+    for (const li of list.children) {
       if (li.tagName !== "LI") continue;
       const text = tidy(toText(li));
-      if (!text) continue;
-      if (PREP.test(heading) && !steps.length) { prep.push({ label: heading, text }); continue; }
-      const step = { section: heading, text, links: linksOf(li) };
-      attach(step, [...pending.splice(0), ...imgsOf(li)]);
-      steps.push(step); lastStep = step;
+      if (text) prep.push({ label, text, items: [{ text, depth: 0, link: (li.querySelector("a[title]") || {}).getAttribute?.("title") || "" }], kind: /item/i.test(label) ? "items" : "req" });
     }
-    if (el.matches("p") && heading && !PREP.test(heading)) {
-      const pimgs = imgsOf(el);
-      if (pimgs.length) { if (lastStep) attach(lastStep, pimgs); else pending.push(...pimgs); }
-      const text = tidy(toText(el));
-      if (text.length > 25) { const para = { section: heading, text, links: linksOf(el) }; attach(para, imgsOf(el)); paras.push(para); lastPara = para; }
+  };
+
+  // Walk nested wiki wrappers in document order. Lists are handled as a unit so
+  // their nested bullets stay attached to the parent instruction instead of
+  // being emitted again as duplicate steps.
+  const walk = (node) => {
+    if (!node || node.nodeType !== 1 || node.matches(JUNK) || node.matches("table.questdetails")) return;
+
+    if (node.matches("img")) {
+      const raw = node.getAttribute("src") || node.getAttribute("data-src") || "";
+      const src = absUrl(raw);
+      const w = +(node.getAttribute("width") || 0), h = +(node.getAttribute("height") || 0);
+      if (src && !(w && w < 80) && !(h && h < 60) && !/\\.svg/i.test(src)) {
+        const thumb = /\/images\/thumb\/(.+?)\/\d+px-[^/?]+/.exec(src);
+        const full = thumb ? "https://runescape.wiki/images/" + thumb[1] : src;
+        const im = { src, full };
+        if (lastStep) attach(lastStep, [im]);
+        else if (lastPara) attach(lastPara, [im]);
+        else pending.push(im);
+      }
+      return;
     }
+
+    if (node.matches("ul,ol")) {
+      if (PREP.test(heading) && !steps.length && !paras.length) {
+        addPrepList(node, heading);
+        return;
+      }
+      for (const li of node.children) {
+        if (li.tagName !== "LI") continue;
+        const text = tidy(toText(li));
+        if (!text) continue;
+        const step = { section: heading, text, links: linksOf(li) };
+        attach(step, [...pending.splice(0), ...imgsOf(li)]);
+        steps.push(step);
+        lastStep = step;
+      }
+      return;
+    }
+
+    if (node.matches("p")) {
+      const imgs = imgsOf(node);
+      if (imgs.length) {
+        if (lastStep) attach(lastStep, imgs);
+        else pending.push(...imgs);
+      }
+      const text = tidy(toText(node));
+      if (text.length > 25 && heading && !PREP.test(heading)) {
+        const para = { section: heading, text, links: linksOf(node) };
+        attach(para, imgs);
+        paras.push(para);
+        lastPara = para;
+      }
+      return;
+    }
+
+    // Some guides put numbered instructions in a table instead of a list.
+    // Only accept table rows in walkthrough-like sections and avoid infoboxes,
+    // quest-detail tables, navigation tables, and rows that look like data grids.
+    if (node.matches("table")) {
+      if (/walkthrough|guide|steps|strategy/i.test(heading) &&
+          !node.matches(".infobox,.navbox,.metadata,.toc") &&
+          !node.querySelector("table")) {
+        const rows = [...node.querySelectorAll("tr")];
+        const header = (rows[0]?.textContent || "").toLowerCase();
+        const headerLooksLikeGuide = /step|instruction|action|walkthrough/.test(header);
+        if (headerLooksLikeGuide || node.classList.contains("questguide") || node.classList.contains("quest-guide")) {
+          for (const tr of rows) {
+            const cells = [...tr.querySelectorAll(":scope > th,:scope > td")];
+            if (!cells.length || cells.every(c => c.tagName === "TH")) continue;
+            const text = tidy(cells.map(c => toText(c)).join(" "));
+            if (text.length < 25) continue;
+            const item = { section: heading, text, links: linksOf(tr) };
+            attach(item, imgsOf(tr));
+            paras.push(item);
+            lastPara = item;
+          }
+        }
+      }
+      return;
+    }
+
+    // Images in their own wrapper normally illustrate the preceding instruction.
+    const directImgs = imgsOf(node);
+    const hasContent = node.matches("div,section,dl,dd,figure");
+    if (directImgs.length && hasContent && !node.querySelector("ul,ol,p,table")) {
+      if (lastStep) attach(lastStep, directImgs);
+      else if (lastPara) attach(lastPara, directImgs);
+      else pending.push(...directImgs);
+      return;
+    }
+
+    for (const child of node.children) {
+      // Headings nested in wrapper divs can delimit sections too.
+      if (child.matches("h2,h3,h4") || child.matches(".mw-heading")) {
+        const h = child.matches(".mw-heading") ? child.querySelector("h2,h3,h4") : child;
+        if (h) {
+          heading = tidy((h.querySelector(".mw-headline") || h).textContent);
+          pending = [];
+          lastStep = lastPara = null;
+        }
+      } else {
+        walk(child);
+      }
+    }
+  };
+
+  for (const el of root.children) {
+    const h = el.matches("h2,h3,h4") ? el : el.matches(".mw-heading") ? el.querySelector("h2,h3,h4") : null;
+    if (h) {
+      heading = tidy((h.querySelector(".mw-headline") || h).textContent);
+      pending = [];
+      lastStep = lastPara = null;
+      continue;
+    }
+    if (SKIP.test(heading)) continue;
+    walk(el);
   }
+
+  // Prefer numbered/list instructions when present; otherwise use prose/table
+  // instructions. This retains the old guide behavior without mixing duplicate
+  // paragraph descriptions into a well-formed list guide.
   const out = steps.length >= 3 ? steps : paras;
-  // A step that says "picture"/"image" but has none: borrow it from the step right next to it
   const wants = st => /\b(picture|image|pictured|screenshot|shown below|shown above|see map)\b/i.test(st.text);
   out.forEach((st, k) => {
     if (!wants(st) || (st.imgs && st.imgs.length)) return;
-    // nearest step in the same section that has a picture it didn't ask for
     const near = out.map((n, j) => ({ n, d: Math.abs(j - k) }))
       .filter(({ n }) => n !== st && n.section === st.section && n.imgs && n.imgs.length && !wants(n))
       .sort((a, b) => a.d - b.d)[0];
@@ -549,7 +645,7 @@ async function showLocation(step) {
 // =====================================================================
 const SR = { menus: 0, lastKind: "", gone: 0, talked: false, talkedName: "", globals: [], on: false, reader: null, capture: null, timer: null, lastTitle: "", prevKey: "", candKey: "", candCount: 0, seqPtr: 0, stepInit: false, showing: false };
 
-const VERSION = "v5.11";
+const VERSION = "v5.12";
 function setSR(on, text) {
   SR.on = on;
   text = VERSION + " · " + text;
