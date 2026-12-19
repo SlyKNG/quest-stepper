@@ -549,7 +549,7 @@ async function showLocation(step) {
 // =====================================================================
 const SR = { menus: 0, lastKind: "", gone: 0, talked: false, talkedName: "", globals: [], on: false, reader: null, capture: null, timer: null, lastTitle: "", prevKey: "", candKey: "", candCount: 0, seqPtr: 0, stepInit: false, showing: false };
 
-const VERSION = "v5.7";
+const VERSION = "v5.8";
 function setSR(on, text) {
   SR.on = on;
   text = VERSION + " · " + text;
@@ -1219,49 +1219,93 @@ function markQuestDone(title) {
   if (!$("paneList").hidden) renderQuestList();
 }
 
+function questStatusValue(value) {
+  if (typeof value === "number") return Math.max(0, Math.min(2, value));
+  if (typeof value === "string") {
+    const s = value.toUpperCase();
+    if (s === "COMPLETED" || s === "COMPLETE" || s === "DONE") return 2;
+    if (s === "STARTED" || s === "IN_PROGRESS") return 1;
+    const n = Number(value);
+    return Number.isFinite(n) ? Math.max(0, Math.min(2, n)) : 0;
+  }
+  return 0;
+}
+
+function questMapFrom(j) {
+  const m = {};
+  if (!j || !j.quests) return m;
+  // Jagex's current API returns an object keyed by numeric quest ID, with
+  // title/status inside each value. WikiSync/import data may instead be
+  // keyed by quest title with a numeric completion value.
+  const entries = Array.isArray(j.quests)
+    ? j.quests.map((q, i) => [String(i), q])
+    : Object.entries(j.quests);
+  for (const [key, value] of entries) {
+    if (value && typeof value === "object") {
+      if (value.title) m[norm(value.title)] = questStatusValue(value.status ?? value.completed ?? value.value);
+    } else if (key) {
+      m[norm(key)] = questStatusValue(value);
+    }
+  }
+  return m;
+}
+
+async function fetchQuestJson(url, label) {
+  const r = await fetch(url, { method: "GET", headers: { Accept: "application/json" }, cache: "no-store", credentials: "omit" });
+  let j;
+  try { j = await r.json(); }
+  catch { throw new Error(`${label} returned HTTP ${r.status} with an unreadable response`); }
+  if (!r.ok) throw new Error(`${label} returned HTTP ${r.status}${j.error ? ` (${j.error})` : ""}`);
+  if (j.error || j.code === "NO_USER_DATA") throw new Error(`${label}: ${j.error || j.code}`);
+  return j;
+}
+
 async function syncPlayer() {
   const rsn = $("rsn").value.trim();
   if (!rsn) return ($("syncMsg").textContent = "Type your RuneScape display name first.");
   settings.rsn = rsn; store.set("settings", settings);
   $("syncMsg").textContent = "Syncing…";
+  const encoded = encodeURIComponent(rsn);
   const tries = [
+    // Current official Jagex endpoint. Its quests are an object keyed by ID.
     async () => {
-      const r = await fetch("https://sync.runescape.wiki/runescape/player/" + encodeURIComponent(rsn) + "/STANDARD");
-      const j = await r.json();
-      if (j.code === "NO_USER_DATA" || j.error) throw new Error("WikiSync has no data for that name");
-      if (!j.quests) throw new Error("WikiSync gave no quest data");
-      const m = {}; for (const [k, v] of Object.entries(j.quests)) m[norm(k)] = +v || 0;
+      const j = await fetchQuestJson(`https://secure.runescape.com/m=adventurers-log/api/v1/playerQuests/${encoded}`, "Jagex Player Quests API");
+      const m = questMapFrom(j);
+      if (!Object.keys(m).length) throw new Error("Jagex Player Quests API returned no quest records");
+      return { m, src: "Jagex Player Quests API" };
+    },
+    // Keep WikiSync as a fallback for players who have uploaded their data.
+    async () => {
+      const j = await fetchQuestJson(`https://sync.runescape.wiki/runescape/player/${encoded}/STANDARD`, "WikiSync");
+      const m = questMapFrom(j);
+      if (!Object.keys(m).length) throw new Error("WikiSync returned no quest records");
       return { m, src: "WikiSync" };
     },
+    // Retain the previous Wiki proxy as a last-resort compatibility fallback.
     async () => {
-      const r = await fetch("https://runescape.wiki/cors/m=adventurers-log/api/v1/playerQuests/" + encodeURIComponent(rsn));
-      const j = await r.json();
-      if (!j.quests || !j.quests.length) throw new Error("Jagex's quest log gave no data" + (j.error ? ": " + j.error : ""));
-      const m = {}; for (const q of j.quests) m[norm(q.title)] = q.status === "COMPLETED" ? 2 : q.status === "STARTED" ? 1 : 0;
-      return { m, src: "Jagex's quest log" };
+      const j = await fetchQuestJson(`https://runescape.wiki/cors/m=adventurers-log/api/v1/playerQuests/${encoded}`, "RuneScape Wiki proxy");
+      const m = questMapFrom(j);
+      if (!Object.keys(m).length) throw new Error("RuneScape Wiki proxy returned no quest records");
+      return { m, src: "RuneScape Wiki proxy" };
     }
   ];
   const errs = [];
-  for (const t of tries) {
+  for (const attempt of tries) {
     try {
-      const { m, src } = await t();
+      const { m, src } = await attempt();
       QL.synced = m; store.set("synced", m);
       const done = Object.values(m).filter(v => v === 2).length;
       $("syncMsg").textContent = `Synced from ${src}: ${done} quests completed.`;
       renderQuestList();
       return;
-    } catch (e) { errs.push(e.message); }
+    } catch (e) {
+      errs.push(e && e.message ? e.message : String(e));
+    }
   }
-  $("syncMsg").textContent = "Couldn't sync directly (" + errs.join("; ") + "). Use \"Import instead\" below. It takes about 20 seconds.";
+  $("syncMsg").textContent = "Couldn't sync directly (" + errs.join("; ") + "). Use \"Import instead\" below. If you just completed a quest, Jagex may take up to 10 minutes to publish the update.";
   $("importBox").open = true;
 }
 
-function questMapFrom(j) {
-  const m = {};
-  if (j && j.quests && !Array.isArray(j.quests)) for (const [k, v] of Object.entries(j.quests)) m[norm(k)] = +v || 0;
-  else if (j && Array.isArray(j.quests)) for (const q of j.quests) m[norm(q.title)] = q.status === "COMPLETED" ? 2 : q.status === "STARTED" ? 1 : 0;
-  return m;
-}
 function importData() {
   let j;
   try { j = JSON.parse($("importText").value.trim()); }
