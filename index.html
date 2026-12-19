@@ -549,7 +549,7 @@ async function showLocation(step) {
 // =====================================================================
 const SR = { menus: 0, lastKind: "", gone: 0, talked: false, talkedName: "", globals: [], on: false, reader: null, capture: null, timer: null, lastTitle: "", prevKey: "", candKey: "", candCount: 0, seqPtr: 0, stepInit: false, showing: false };
 
-const VERSION = "v5.9";
+const VERSION = "v5.10";
 function setSR(on, text) {
   SR.on = on;
   text = VERSION + " · " + text;
@@ -1098,7 +1098,15 @@ function outline(o) {
 // =====================================================================
 // Quest list: all quests, optimal order, and what you've completed
 // =====================================================================
-const QL = { quests: null, order: null, synced: store.get("synced", {}), manual: store.get("manualDone", {}), levels: store.get("levels", {}) };
+const QL = {
+  quests: null, order: null,
+  synced: store.get("synced", {}),
+  manual: store.get("manualDone", {}),
+  levels: store.get("levels", {}),
+  // Exact character totals from Jagex's Adventurer's Log response.
+  syncedQP: store.get("syncedQP", null),
+  syncedQPMax: store.get("syncedQPMax", null)
+};
 const DAY = 24 * 3600 * 1000;
 
 function cellText(td) { return td ? tidy(toText(td)) : ""; }
@@ -1288,7 +1296,7 @@ async function syncPlayer() {
       const j = await fetchQuestJson(`https://secure.runescape.com/m=adventurers-log/api/v1/playerQuests/${encoded}`, "Jagex Player Quests API");
       const m = questMapFrom(j);
       if (!Object.keys(m).length) throw new Error("Jagex Player Quests API returned no quest records");
-      return { m, src: "Jagex Player Quests API" };
+      return { m, src: "Jagex Player Quests API", qp: j.qp, qpMax: j.qp_max };
     },
     // Keep WikiSync as a fallback for players who have uploaded their data.
     async () => {
@@ -1302,16 +1310,20 @@ async function syncPlayer() {
       const j = await fetchQuestJson(`https://runescape.wiki/cors/m=adventurers-log/api/v1/playerQuests/${encoded}`, "RuneScape Wiki proxy");
       const m = questMapFrom(j);
       if (!Object.keys(m).length) throw new Error("RuneScape Wiki proxy returned no quest records");
-      return { m, src: "RuneScape Wiki proxy" };
+      return { m, src: "RuneScape Wiki proxy", qp: j.qp, qpMax: j.qp_max };
     }
   ];
   const errs = [];
   for (const attempt of tries) {
     try {
-      const { m, src } = await attempt();
+      const { m, src, qp, qpMax } = await attempt();
       QL.synced = m; store.set("synced", m);
+      QL.syncedQP = Number.isFinite(Number(qp)) ? Number(qp) : null;
+      QL.syncedQPMax = Number.isFinite(Number(qpMax)) ? Number(qpMax) : null;
+      store.set("syncedQP", QL.syncedQP);
+      store.set("syncedQPMax", QL.syncedQPMax);
       const done = Object.values(m).filter(v => v === 2).length;
-      $("syncMsg").textContent = `Synced from ${src}: ${done} completed records received.`;
+      $("syncMsg").textContent = `Synced from ${src}: ${done} completed records received${Number.isFinite(QL.syncedQP) ? ` · ${QL.syncedQP}/${QL.syncedQPMax ?? "?"} quest points` : ""}.`;
       renderQuestList();
       return;
     } catch (e) {
@@ -1331,6 +1343,10 @@ function importData() {
   const n = Object.keys(m).length;
   if (!n) { $("syncMsg").textContent = "No quests found in what you pasted."; return; }
   QL.synced = m; store.set("synced", m);
+  QL.syncedQP = Number.isFinite(Number(j.qp)) ? Number(j.qp) : null;
+  QL.syncedQPMax = Number.isFinite(Number(j.qp_max)) ? Number(j.qp_max) : null;
+  store.set("syncedQP", QL.syncedQP);
+  store.set("syncedQPMax", QL.syncedQPMax);
   const lv = {};
   if (j.levels && typeof j.levels === "object") {
     if (Array.isArray(j.levels)) j.levels.forEach((v, k) => { if (SKILLS[k]) lv[SKILLS[k]] = +v; });
@@ -1377,8 +1393,13 @@ async function renderQuestList() {
   const dQ = doneQ.filter(q => !q.mini).length, dM = doneQ.length - dQ;
   syncedLookup();
   const partial = Object.entries(partialQP).filter(([t]) => statusOf(t) !== 2).reduce((n, [, v]) => n + v, 0);
+  const estimatedQP = doneQ.reduce((n, q) => n + q.qp, 0) + partial;
+  const hasExactQP = Number.isFinite(QL.syncedQP);
+  const qpDisplay = hasExactQP
+    ? `${QL.syncedQP}${Number.isFinite(QL.syncedQPMax) ? `/${QL.syncedQPMax}` : ""} actual quest points`
+    : `${estimatedQP} estimated quest points`;
   const um = unmatchedCompleted();
-  $("qpLine").textContent = `${VERSION} · Quests ${dQ}/${nQ} · Miniquests ${dM}/${nM} · Total ${doneQ.length}/${QL.quests.length} · ${doneQ.reduce((n, q) => n + q.qp, 0) + partial} quest points${um.length ? ` · Other ${um.length}` : ""}`;
+  $("qpLine").textContent = `${VERSION} · Quests ${dQ}/${nQ} · Miniquests ${dM}/${nM} · Total ${doneQ.length}/${QL.quests.length} · ${qpDisplay}${um.length ? ` · Other ${um.length}` : ""}`;
   $("qpLine").title = um.length
     ? "Completed records not matched to the current quest or miniquest lists (not included in the totals): " + um.join(", ")
     : "All completed records matched the current quest and miniquest lists.";
