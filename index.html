@@ -622,15 +622,26 @@ async function showLocation(step) {
   for (const t of cands) {
     const info = await locate(t);
     if (my !== locSeq) return;               // user moved on
-    if (info && info.where) {
+    // Some Wiki location pages expose a Kartographer map but no infobox
+    // "Location" row. Show the map anyway instead of silently hiding it.
+    if (info && (info.where || info.img)) {
       const head = el("div", "lbl", "📍 Where to go");
       const name = el("div", "who", info.title);
-      const where = el("div", "where", info.where);
-      const link = el("a", "", "Open on wiki");
+      const where = el("div", "where", info.where || "Map available for this location.");
+      const link = el("a", "", info.img ? "Open location page / map" : "Open on wiki");
       link.href = "https://runescape.wiki/w/" + encodeURIComponent(info.title.replace(/ /g, "_"));
       link.target = "_blank"; link.rel = "noopener";
       const parts = [head, name, where];
-      if (info.img) { const im = el("img"); im.src = info.img; im.alt = "Map of " + info.title; im.onerror = () => im.remove(); parts.push(im); }
+      if (info.img) {
+        const im = el("img");
+        im.src = info.img;
+        im.alt = "Map of " + info.title;
+        im.title = "Click to enlarge map";
+        im.onerror = () => im.remove();
+        im.onclick = () => openLightbox({ src: info.img, full: info.img });
+        im.style.cursor = "zoom-in";
+        parts.push(im);
+      }
       parts.push(link);
       box.replaceChildren(...parts);
       box.hidden = false;
@@ -645,7 +656,7 @@ async function showLocation(step) {
 // =====================================================================
 const SR = { menus: 0, lastKind: "", gone: 0, talked: false, talkedName: "", globals: [], on: false, reader: null, capture: null, timer: null, lastTitle: "", prevKey: "", candKey: "", candCount: 0, seqPtr: 0, stepInit: false, showing: false };
 
-const VERSION = "v5.12";
+const VERSION = "v5.13";
 function setSR(on, text) {
   SR.on = on;
   text = VERSION + " · " + text;
