@@ -549,7 +549,7 @@ async function showLocation(step) {
 // =====================================================================
 const SR = { menus: 0, lastKind: "", gone: 0, talked: false, talkedName: "", globals: [], on: false, reader: null, capture: null, timer: null, lastTitle: "", prevKey: "", candKey: "", candCount: 0, seqPtr: 0, stepInit: false, showing: false };
 
-const VERSION = "v5.10";
+const VERSION = "v5.11";
 function setSR(on, text) {
   SR.on = on;
   text = VERSION + " · " + text;
@@ -1274,6 +1274,17 @@ function questMapFrom(j) {
   return m;
 }
 
+function questPointFields(j) {
+  // Jagex documents top-level qp and qp_max. Accept camelCase aliases too
+  // so a proxy/compatibility layer cannot silently downgrade an exact total.
+  const qp = j?.qp ?? j?.questPoints ?? j?.quest_points;
+  const qpMax = j?.qp_max ?? j?.qpMax ?? j?.questPointsMax ?? j?.quest_points_max;
+  return {
+    qp: Number.isInteger(Number(qp)) && qp !== null && qp !== "" ? Number(qp) : null,
+    qpMax: Number.isInteger(Number(qpMax)) && qpMax !== null && qpMax !== "" ? Number(qpMax) : null
+  };
+}
+
 async function fetchQuestJson(url, label) {
   const r = await fetch(url, { method: "GET", headers: { Accept: "application/json" }, cache: "no-store", credentials: "omit" });
   let j;
@@ -1296,7 +1307,16 @@ async function syncPlayer() {
       const j = await fetchQuestJson(`https://secure.runescape.com/m=adventurers-log/api/v1/playerQuests/${encoded}`, "Jagex Player Quests API");
       const m = questMapFrom(j);
       if (!Object.keys(m).length) throw new Error("Jagex Player Quests API returned no quest records");
-      return { m, src: "Jagex Player Quests API", qp: j.qp, qpMax: j.qp_max };
+      return { m, src: "Jagex Player Quests API", ...questPointFields(j) };
+    },
+    // Jagex's documented Player Data endpoint explicitly returns qp and qp_max.
+    // Route it through the Wiki CORS proxy for browsers that block direct Jagex CORS.
+    async () => {
+      const j = await fetchQuestJson(`https://runescape.wiki/cors/m=adventurers-log/api/v1/playerData/${encoded}?includeQuests=true`, "Jagex Player Data API via RuneScape Wiki proxy");
+      const m = questMapFrom(j);
+      if (!Object.keys(m).length) throw new Error("Jagex Player Data API proxy returned no quest records");
+      const points = questPointFields(j);
+      return { m, src: "Jagex Player Data API via Wiki proxy", ...points };
     },
     // Keep WikiSync as a fallback for players who have uploaded their data.
     async () => {
@@ -1310,7 +1330,7 @@ async function syncPlayer() {
       const j = await fetchQuestJson(`https://runescape.wiki/cors/m=adventurers-log/api/v1/playerQuests/${encoded}`, "RuneScape Wiki proxy");
       const m = questMapFrom(j);
       if (!Object.keys(m).length) throw new Error("RuneScape Wiki proxy returned no quest records");
-      return { m, src: "RuneScape Wiki proxy", qp: j.qp, qpMax: j.qp_max };
+      return { m, src: "RuneScape Wiki proxy", ...questPointFields(j) };
     }
   ];
   const errs = [];
@@ -1323,7 +1343,7 @@ async function syncPlayer() {
       store.set("syncedQP", QL.syncedQP);
       store.set("syncedQPMax", QL.syncedQPMax);
       const done = Object.values(m).filter(v => v === 2).length;
-      $("syncMsg").textContent = `Synced from ${src}: ${done} completed records received${Number.isFinite(QL.syncedQP) ? ` · ${QL.syncedQP}/${QL.syncedQPMax ?? "?"} quest points` : ""}.`;
+      $("syncMsg").textContent = `Synced from ${src}: ${done} completed records received${Number.isFinite(QL.syncedQP) ? ` · ${QL.syncedQP}/${QL.syncedQPMax ?? "?"} actual quest points` : " · exact quest-point total unavailable"} .`;
       renderQuestList();
       return;
     } catch (e) {
@@ -1343,8 +1363,9 @@ function importData() {
   const n = Object.keys(m).length;
   if (!n) { $("syncMsg").textContent = "No quests found in what you pasted."; return; }
   QL.synced = m; store.set("synced", m);
-  QL.syncedQP = Number.isFinite(Number(j.qp)) ? Number(j.qp) : null;
-  QL.syncedQPMax = Number.isFinite(Number(j.qp_max)) ? Number(j.qp_max) : null;
+  const importedPoints = questPointFields(j);
+  QL.syncedQP = importedPoints.qp;
+  QL.syncedQPMax = importedPoints.qpMax;
   store.set("syncedQP", QL.syncedQP);
   store.set("syncedQPMax", QL.syncedQPMax);
   const lv = {};
